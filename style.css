@@ -182,3 +182,13 @@ svg.chart .ln{fill:none;stroke:var(--accent);stroke-width:2.5;stroke-linejoin:ro
 svg.chart .dt{fill:var(--sheet);stroke:var(--accent);stroke-width:2;}
 svg.chart .br{fill:var(--accent);}
 .grade.lvl{font-family:var(--sans);font-style:normal;font-size:30px;font-weight:700;color:var(--accent);}
+
+/* ---- 0.3：ログイン ---- */
+.login{max-width:360px;}
+.login label{display:block;margin-top:8px;}
+.login label span{display:block;font-size:12.5px;color:var(--soft);}
+.login input{width:100%;margin-top:2px;padding:8px 12px;border:1px solid var(--rule-2);border-radius:var(--r-s);background:var(--tint);color:var(--ink);
+  font:inherit;font-size:15px;outline:none;}
+.login input:focus{border-color:var(--accent);background:var(--sheet);}
+.login .row{margin-top:12px;}
+.panel p.bad{color:var(--bad);}

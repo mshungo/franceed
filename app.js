@@ -1,6 +1,7 @@
 /* Françeed：日本語を見て、フランス語をとっさに打つ練習。
    1日の流れ＝復習（FSRS が決めた日に出る）→ 新しい表現 → 速さの回（同じ表現を、制限時間を縮めながら3回打つ）。
-   記録はこの端末のブラウザ（localStorage の franceed_v1）にだけ保存し、どこにも送らない。 */
+   記録はこの端末のブラウザ（localStorage の franceed_v1）に保存する。
+   ログインしているときは、sync.js がクラウド（Firebase）にも置き、ほかの端末の記録と合わせる。 */
 "use strict";
 
 const KEY="franceed_v1";
@@ -21,7 +22,90 @@ function load(){
   try{const j=JSON.parse(localStorage.getItem(KEY));if(j&&j.opt){const b=blank();S=Object.assign(b,j);S.opt=Object.assign(blank().opt,j.opt);return;}}catch(e){}
   S=blank();
 }
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}}
+function save(){
+  S.at=Date.now();
+  try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}
+  if(typeof Sync!=="undefined")Sync.later();
+}
+
+/* ---------- 端末をまたいだ記録 ----------
+   2つの記録（この端末とクラウド）を、どちらの進み具合も失わないように合わせる。
+   表現ごとの復習は、あとで答えたほうを採る。日ごとの数や合計は大きいほう、テストと速さの記録は両方を残す。
+   設定（opt）は、あとで保存したほうを採る。「記録を消す」をすると gen が変わり、消したほうをまるごと採る。 */
+function canon(o){
+  return JSON.stringify(o,(k,v)=>v&&typeof v==="object"&&!Array.isArray(v)?Object.keys(v).sort().reduce((r,x)=>(r[x]=v[x],r),{}):v);
+}
+function tms(x){return x?new Date(x).getTime()||0:0;}
+function keysOf(a,b){return [...new Set([...Object.keys(a||{}),...Object.keys(b||{})])];}
+function mergeNums(x,y){
+  if(!x||!y)return x||y;
+  const r=Object.assign({},x,y);
+  Object.keys(r).forEach(k=>{
+    if(typeof x[k]==="number"&&typeof y[k]==="number")r[k]=Math.max(x[k],y[k]);
+    else if(typeof x[k]==="boolean"&&typeof y[k]==="boolean")r[k]=x[k]||y[k];
+  });
+  return r;
+}
+function uniqSorted(list,cmp){
+  const seen={},out=[];
+  list.forEach(x=>{const c=canon(x);if(!seen[c]){seen[c]=1;out.push(x);}});
+  return out.sort((x,y)=>cmp(x,y)||(canon(x)<canon(y)?-1:canon(x)>canon(y)?1:0));
+}
+function mergeState(a,b){
+  a=JSON.parse(JSON.stringify(a||{}));b=JSON.parse(JSON.stringify(b||{}));
+  const ga=a.gen?a.gen.at:0,gb=b.gen?b.gen.at:0;
+  if(ga!==gb)return ga>gb?a:b;
+  const nw=(a.at||0)>=(b.at||0)?a:b,ol=nw===a?b:a;
+  const m=Object.assign({},ol,nw);
+  m.at=Math.max(a.at||0,b.at||0);
+  m.opt=Object.assign({},ol.opt,nw.opt);
+  m.cards={};
+  keysOf(a.cards,b.cards).forEach(id=>{
+    const x=(a.cards||{})[id],y=(b.cards||{})[id];
+    if(!x||!y){m.cards[id]=x||y;return;}
+    const d=tms(x.lastReviewAt)-tms(y.lastReviewAt);
+    m.cards[id]=d>0?x:d<0?y:((y.reps||0)>(x.reps||0)?y:x);
+  });
+  m.myAlt={};
+  keysOf(a.myAlt,b.myAlt).forEach(id=>{m.myAlt[id]=[...new Set([...((a.myAlt||{})[id]||[]),...((b.myAlt||{})[id]||[])])].sort();});
+  m.days={};
+  keysOf(a.days,b.days).forEach(k=>{m.days[k]=mergeNums((a.days||{})[k],(b.days||{})[k]);});
+  m.total=mergeNums(a.total,b.total);
+  const sa=a.speed||{},sb=b.speed||{},hist={};
+  [...(sa.hist||[]),...(sb.hist||[])].forEach(h=>{hist[h.d]=Math.max(hist[h.d]||0,h.c);});
+  m.speed=Object.assign({},ol.speed,nw.speed,{
+    best:Math.max(sa.best||0,sb.best||0),
+    rank:uniqSorted([...(sa.rank||[]),...(sb.rank||[])],(x,y)=>y.c-x.c).slice(0,10)});
+  if(sa.hist||sb.hist)m.speed.hist=Object.keys(hist).sort().slice(-90).map(d=>({d,c:hist[d]}));
+  m.tests=uniqSorted([...(a.tests||[]),...(b.tests||[])],(x,y)=>x.d<y.d?-1:x.d>y.d?1:0);
+  return m;
+}
+/* sync.js が合わせた記録を受け取る。練習の途中なら、画面は次の問題に移るときに作り直す */
+let PENDING=false;
+function syncIn(j){
+  if(!j||!S)return;
+  const m=mergeState(S,j);
+  if(canon(m)===canon(S))return;
+  S=m;
+  try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}
+  if((SP&&SP.state==="run")||(TS&&TS.phase!=="done")||(view==="study"&&cur&&cur.phase!=="show")){PENDING=true;return;}
+  refreshFromSync();
+}
+function refreshFromSync(){
+  PENDING=false;
+  buildQueue();cur=null;
+  if(view==="study"||view==="done")view=Q.length?"study":(today().done?"done":"study");
+  if(view!=="speed"&&view!=="test")render();
+}
+/* ログインの状態が変わったら設定の画面を作り直す。それ以外は「ログイン」の欄だけ書き換える */
+let lastUser=null;
+function onSync(){
+  const u=signedIn()?Sync.st.user:null;
+  if(u!==lastUser){lastUser=u;if(view==="setup"){render();return;}}
+  /* ログインの欄に打ちかけた ID を消さないよう、知らせの部分だけ書き換える */
+  if(!u&&$("#login")){$("#acctnote").innerHTML=acctNote();$("#login .go").disabled=Sync.st.busy;return;}
+  const el=$("#acct");if(el)el.innerHTML=acctHtml();
+}
 
 /* ---------- 日付 ---------- */
 function dkey(d){d=d||new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
@@ -263,6 +347,7 @@ function progBar(){
 
 /* --- 今日の練習 --- */
 function nextCard(){
+  if(PENDING){PENDING=false;buildQueue();}
   if(!Q.length){finishDay();return;}
   const q=Q[0];cur={id:q.id,kind:q.kind,phase:q.kind==="new"?"show":"type",t0:0,input:"",res:null,sug:3};
   render();
@@ -712,13 +797,35 @@ function renderSetup(){
     '<div class="opt"><div class="t">打鍵音と音楽</div><div class="row">'+ch("se",true,"鳴らす")+ch("se",false,"鳴らさない")+"</div></div>"+
     '<div class="opt"><div class="t">読み上げ</div><div class="row">'+ch("voice",true,"読み上げる")+ch("voice",false,"読み上げない")+"</div>"+
       "<p>"+(canSpeak()?"この端末のフランス語の声で読み上げます。":"この端末にはフランス語の声が見つかりませんでした。")+"</p></div>"+
+    '<div class="opt"><div class="t">ログイン</div><div id="acct">'+acctHtml()+"</div></div>"+
     '<div class="opt"><div class="t">記録</div><div class="row"><button class="btn" data-a="export">書き出す</button><button class="btn" data-a="import">読み込む</button>'+
       '<button class="btn" data-a="wipe">'+(WIPE?"本当に消す":"記録を消す")+"</button></div>"+
-      "<p>記録はこのブラウザの中にだけあります。別の端末に移すときや、念のための控えには「書き出す」を使ってください。</p>"+
+      (signedIn()
+        ?"<p>念のための控えには「書き出す」を使ってください。ログインしたまま「記録を消す」と、クラウドの記録も、同じ ID でログインしているほかの端末の記録も消えます。</p>"
+        :"<p>ログインしていないあいだ、記録はこのブラウザの中にだけあります。念のための控えには「書き出す」を使ってください。</p>")+
       '<input type="file" id="file" accept="application/json" class="hide"></div>'+
     "</section>";
   $("#app").innerHTML=h;
 }
+function signedIn(){return typeof Sync!=="undefined"&&!!Sync.st.user;}
+function acctHtml(){
+  if(typeof Sync==="undefined"||!Sync.st.ready)
+    return "<p>ログインのしくみはまだ設定されていません（firebase-config.js）。いまは、記録がこのブラウザの中にだけ保存されます。</p>";
+  const s=Sync.st,note='<div id="acctnote">'+acctNote()+"</div>";
+  if(!s.loaded)return s.err?note:"<p>ログインのしくみを読み込んでいます…</p>";
+  if(s.user){
+    const when=s.busy?"記録を合わせています…":s.at?"最後に記録を合わせたのは "+new Date(s.at).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"})+" です。":"";
+    return "<p><b>"+esc(s.user)+"</b> でログインしています。記録はこの端末とクラウドの両方に置かれ、同じ ID でログインしたほかの端末とも合います。"+when+"</p>"+note+
+      '<div class="row"><button class="btn" data-a="syncnow">今すぐ合わせる</button><button class="btn" data-a="logout">ログアウト</button></div>';
+  }
+  return '<form id="login" class="login">'+
+      '<label><span>ID（メールアドレス）</span><input type="email" id="lid" autocomplete="username" required></label>'+
+      '<label><span>パスワード</span><input type="password" id="lpw" autocomplete="current-password" required></label>'+
+      '<div class="row"><button class="go" type="submit"'+(s.busy?" disabled":"")+">ログイン</button>"+
+      '<button class="spk" type="button" data-a="forgot">パスワードを忘れたとき</button></div></form>'+note+
+    "<p>ログインすると記録がクラウドにも保存され、スマホやほかのパソコンでも同じ ID でログインすれば続きから練習できます。この端末にすでにある記録は、ログインしたときにクラウドの記録とひとつにまとめます。</p>";
+}
+function acctNote(){const s=Sync.st;return (s.err?'<p class="bad">'+esc(s.err)+"</p>":"")+(s.msg?"<p>"+esc(s.msg)+"</p>":"");}
 let WIPE=false;
 function doExport(){
   const b=new Blob([JSON.stringify(S,null,1)],{type:"application/json"}),a=document.createElement("a");
@@ -726,7 +833,10 @@ function doExport(){
 }
 function doImport(f){
   const r=new FileReader();
-  r.onload=()=>{try{const j=JSON.parse(r.result);if(!j||!j.opt||!j.cards)throw 0;localStorage.setItem(KEY,JSON.stringify(j));load();buildQueue();cur=null;view="study";render();}
+  r.onload=()=>{try{const j=JSON.parse(r.result);if(!j||!j.opt||!j.cards)throw 0;
+      /* 読み込んだ記録は、クラウドの記録と合わせる（消したあとの古い記録として捨てられないように gen をそろえる） */
+      if(S&&S.gen)j.gen=S.gen;else delete j.gen;
+      localStorage.setItem(KEY,JSON.stringify(j));load();save();buildQueue();cur=null;view="study";render();}
     catch(e){alertBox("このファイルは読み込めませんでした。");}};
   r.readAsText(f);
 }
@@ -765,9 +875,19 @@ document.addEventListener("click",e=>{
   else if(a==="quit"){clearInterval(timer);SP=null;view=Q.length?"study":"done";render();}
   else if(a==="export"){doExport();}
   else if(a==="import"){const f=$("#file");f.onchange=()=>{if(f.files[0])doImport(f.files[0]);};f.click();}
-  else if(a==="wipe"){if(!WIPE){WIPE=true;render();return;}localStorage.removeItem(KEY);load();WIPE=false;sess={n:0,total:0,ok:0,seen:[]};buildQueue();cur=null;view="study";render();}
+  else if(a==="syncnow"){Sync.now();}
+  else if(a==="logout"){Sync.logout();}
+  else if(a==="forgot"){const i=$("#lid");Sync.forgot(i?i.value:"");}
+  else if(a==="wipe"){if(!WIPE){WIPE=true;render();return;}localStorage.removeItem(KEY);load();
+    S.gen={id:Math.random().toString(36).slice(2),at:Date.now()};save();WIPE=false;sess={n:0,total:0,ok:0,seen:[]};buildQueue();cur=null;view="study";render();}
 });
-document.addEventListener("submit",e=>{e.preventDefault();});
+document.addEventListener("submit",e=>{
+  e.preventDefault();
+  if(e.target.id==="login"){
+    const pw=$("#lpw");
+    Sync.login($("#lid").value,pw.value);
+  }
+});
 document.addEventListener("keydown",e=>{
   wake();
   if(e.isComposing)return;
@@ -822,4 +942,5 @@ window.addEventListener("DOMContentLoaded",async()=>{
   buildQueue();
   view=Q.length?"study":(today().done?"done":"study");
   render();
+  if(typeof Sync!=="undefined")Sync.boot();
 });

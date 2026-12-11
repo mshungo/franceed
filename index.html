@@ -5,10 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <title>Françeed — とっさに書けるフランス語</title>
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
+<script src="firebase-config.js?v=3"></script>
 <script src="fsrs.js?v=2"></script>
 <script src="data.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="app.js?v=3"></script>
+<script src="sync.js?v=3"></script>
 </head>
 <body>
 <div class="wrap">
@@ -19,7 +21,7 @@
   <main id="app"></main>
 </div>
 <!-- Françeed：日本語を見て、フランス語をとっさに打てるようにする練習。
-     しくみは app.js、表現は data.js、復習の間隔の計算は fsrs.js（ts-fsrs 6.0.1、MIT ライセンス。fsrs-LICENSE.txt）。
-     style.css・data.js・app.js を変えたら、上の ?v= の数字を上げる（ブラウザに古いファイルを使わせないため）。 -->
+     しくみは app.js、ログインと記録の同期は sync.js（設定は firebase-config.js）、表現は data.js、復習の間隔の計算は fsrs.js（ts-fsrs 6.0.1、MIT ライセンス。fsrs-LICENSE.txt）。
+     style.css・data.js・app.js・sync.js・firebase-config.js を変えたら、上の ?v= の数字を上げる（ブラウザに古いファイルを使わせないため）。 -->
 </body>
 </html>
