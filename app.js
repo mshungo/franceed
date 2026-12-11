@@ -14,8 +14,8 @@ const ACCENTS=["é","è","ê","à","â","ç","ù","û","î","ï","ô","ë","œ"]
 /* ---------- 保存 ---------- */
 let S;
 function blank(){
-  return {opt:{newPerDay:8,gender:"m",accent:"loose",se:true,voice:true},
-    cards:{},myAlt:{},days:{},speed:{best:0,rank:[]},total:{rev:0,ok:0}};
+  return {opt:{newPerDay:8,gender:"m",accent:"loose",se:true,voice:true,level:1},
+    cards:{},myAlt:{},days:{},speed:{best:0,rank:[]},total:{rev:0,ok:0},tests:[]};
 }
 function load(){
   try{const j=JSON.parse(localStorage.getItem(KEY));if(j&&j.opt){const b=blank();S=Object.assign(b,j);S.opt=Object.assign(blank().opt,j.opt);return;}}catch(e){}
@@ -56,13 +56,18 @@ function answers(it){
   /* 話し手の性に合う形を先に */
   const me=gx(it.fr);return [me].concat(out.filter(x=>x!==me));
 }
-/* 新しく出す順：場面が続かないように、場面ごとに1つずつ順に並べる */
-const ORDER=(()=>{
-  const g={};ITEMS.forEach(r=>{(g[r[0][0]]=g[r[0][0]]||[]).push(r[0]);});
-  const ks=Object.keys(SCENES),out=[];
-  for(let i=0;i<30;i++)ks.forEach(k=>{if(g[k]&&g[k][i])out.push(g[k][i]);});
-  return out;
-})();
+/* 難しさの段階（1〜5。data.js の LEVELS） */
+function lv(id){return LEVELS[id]||2;}
+/* 新しく出す順：設定の「始める段階」から上へ、その次に下の段階。
+   同じ段階の中では、場面が続かないように場面ごとに1つずつ順に並べる */
+function newOrder(){
+  const st=S.opt.level||1,g={};
+  ITEMS.forEach(r=>{(g[lv(r[0])]=g[lv(r[0])]||[]).push(r[0]);});
+  const rr=ids=>{const by={};ids.forEach(id=>(by[id[0]]=by[id[0]]||[]).push(id));
+    const ks=Object.keys(by),out=[];for(let i=0;out.length<ids.length;i++)ks.forEach(k=>{if(by[k][i])out.push(by[k][i]);});return out;};
+  const ls=[1,2,3,4,5].filter(x=>x>=st).concat([1,2,3,4,5].filter(x=>x<st).reverse());
+  return [].concat.apply([],ls.map(x=>rr(g[x]||[])));
+}
 
 /* ---------- 答え合わせ ---------- */
 function norm(s,loose){
@@ -222,7 +227,7 @@ function buildQueue(){
   const due=Object.keys(S.cards).filter(id=>BY[id]&&new Date(S.cards[id].dueAt).getTime()<=end)
     .sort((a,b)=>new Date(S.cards[a].dueAt)-new Date(S.cards[b].dueAt)).slice(0,120);
   const left=Math.max(0,S.opt.newPerDay-td.nw);
-  const fresh=ORDER.filter(id=>!S.cards[id]).slice(0,left);
+  const fresh=newOrder().filter(id=>!S.cards[id]).slice(0,left);
   Q=due.map(id=>({id,kind:"rev"}));
   /* 新しい表現は、復習の合間に少しずつ混ぜる */
   fresh.forEach((id,i)=>Q.splice(Math.min(Q.length,(i+1)*3+i),0,{id,kind:"new"}));
@@ -236,9 +241,11 @@ function render(){
   else if(view==="speed")renderSpeed();
   else if(view==="records")renderRecords();
   else if(view==="setup")renderSetup();
+  else if(view==="test")renderTest();
 }
 function menu(){
   const m=$("#menu");
+  if(view==="test"&&TS&&TS.phase!=="done"){m.innerHTML='<button class="btn" data-a="tquit">やめる <small>Esc</small></button>';return;}
   if(view==="speed"&&SP&&SP.state==="run"){m.innerHTML='<button class="btn" data-a="quit">やめる <small>Esc</small></button>';return;}
   const b=(a,t)=>'<button class="btn'+(view===a?" on":"")+'" data-a="'+a+'">'+t+"</button>";
   m.innerHTML=(view==="study"||view==="done"?"":b("home","今日の練習"))+b("records","記録")+b("setup","設定");
@@ -263,7 +270,7 @@ function nextCard(){
 function renderStudy(){
   if(!cur){nextCard();return;}
   const it=BY[cur.id],head='<div class="scene"><span class="tag">'+esc(it.sc)+"</span>"+(cur.kind==="new"?'<span class="nw">新しい表現</span>':cur.kind==="again"?"<span>もう一度</span>":"<span>復習</span>")+"</div>";
-  let h=liveBar()+progBar()+'<section class="stage">'+head+'<div class="ja">'+esc(it.ja)+"</div>";
+  let h=liveBar()+(S.tests.length?"":'<div class="hint-card"><span>実力テスト（24問、5分ほど）を受けると、ちょうどいい難しさの表現から始められます。</span><button class="btn" data-a="test">テストを受ける</button></div>')+progBar()+'<section class="stage">'+head+'<div class="ja">'+esc(it.ja)+"</div>";
   if(cur.phase==="show"){
     h+='<div class="model fr" lang="fr">'+esc(shown(it))+"</div>"+
       '<p class="note">一度声に出して読んでから、隠して打ってみましょう。</p>'+
@@ -315,7 +322,10 @@ function suggest(v,ms,a){
 function doRate(g){
   const id=cur.id,td=today(),c=rate(id,g);
   if(cur.kind==="new")td.nw++;
-  if(cur.kind!=="again"){td.rev++;S.total.rev++;sess.n++;}
+  if(cur.kind!=="again"){td.rev++;S.total.rev++;sess.n++;
+    /* 日ごとの点：正しく打てた数と、答えるまでの時間（1問60秒まで） */
+    if(cur.res.v==="ok"||(cur.res.v==="accent"&&S.opt.accent==="loose"))td.right=(td.right||0)+1;
+    td.ms=(td.ms||0)+Math.min(60000,Math.max(0,(cur.t1||0)-(cur.t0||0)));}
   if(g>=3){td.ok++;S.total.ok++;}
   if(sess.seen.indexOf(id)<0)sess.seen.push(id);
   Q.shift();
@@ -330,20 +340,21 @@ function finishDay(){
 let DONE={first:false};
 function renderDone(){
   const td=today(),st=streak(),m=mastered();
-  const acc=td.rev?Math.round(td.ok/td.rev*100):0;
+  const acc=td.rev?Math.round((td.right!=null?td.right:td.ok)/td.rev*100):0;
   let h=liveBar()+'<section class="stage big">'+
     "<h2>今日の分はおしまいです。</h2>"+
     "<p>"+(st>1?"これで "+st+" 日続きました。":"今日から数えはじめます。")+"明日もこの調子でいきましょう。</p>"+
     '<div class="stats">'+
       '<div class="st"><small>打った表現</small><b>'+td.rev+"</b></div>"+
       '<div class="st"><small>新しく覚えた表現</small><b>'+td.nw+"</b></div>"+
-      '<div class="st"><small>できた割合</small><b>'+acc+"%</b></div>"+
+      '<div class="st"><small>正しく打てた割合</small><b>'+acc+"%</b></div>"+
       '<div class="st"><small>とっさに書ける表現</small><b>'+m+"</b></div>"+
     "</div>"+
     '<p class="msg">仕上げに、今日の表現を速さの回で打ってみませんか。同じ表現を、時間を縮めながら3回打ちます。</p>'+
     '<div class="row c" style="margin-top:14px">'+
       (speedPool().length?'<button class="go" data-a="speed">速さの回へ <small>Enter</small></button>':"")+
       (learned()<ITEMS.length?'<button class="btn" data-a="more">新しい表現をあと5つ</button>':"")+
+      '<button class="btn" data-a="test">実力テスト</button>'+
     "</div></section>";
   $("#app").innerHTML=h;
   if(DONE.first){DONE.first=false;music(1,false,false);}
@@ -474,6 +485,10 @@ function saveSpeed(){
   SP.best=best;SP.newBest=best>prev;
   if(SP.newBest)S.speed.best=best;
   const rec={c:best,d:dkey(),r:SP.rounds.map(r=>r.cpm)};
+  /* 日ごとのいちばん良い記録（グラフ用、最近90日分） */
+  const hs=S.speed.hist=S.speed.hist||[],last=hs[hs.length-1];
+  if(last&&last.d===rec.d)last.c=Math.max(last.c,best);else hs.push({d:rec.d,c:best});
+  S.speed.hist=hs.slice(-90);
   S.speed.rank.push(rec);S.speed.rank.sort((a,b)=>b.c-a.c);S.speed.rank=S.speed.rank.slice(0,10);
   SP.rankPos=S.speed.rank.indexOf(rec);
   save();
@@ -509,6 +524,121 @@ function renderSpeedResult(){
   music(gi<=2?2:gi<=4?1:0,gi<=1,SP.newBest);
 }
 
+/* --- 実力テスト ---
+   24問。段階3から始め、速く正しく打てたら1段上、まちがえたら1段下、正しくても遅ければそのまま。
+   点＝正解した問題の段階の合計（遅ければ7割）を、最高でとれる点で割って100点満点にしたもの。
+   始める段階＝後半12問の段階の平均（四捨五入）。速く正しく打てた表現は「もう書ける」として、新しい表現に出さない。 */
+const TEST_N=24;
+let TS=null;
+function startTest(){
+  SP=null;clearInterval(timer);
+  TS={lv:3,i:0,used:{},log:[],cur:null,phase:"q",res:null};
+  view="test";nextTest();
+}
+function nextTest(){
+  if(TS.i>=TEST_N){finishTest();return;}
+  const pool=ITEMS.filter(r=>lv(r[0])===TS.lv&&!TS.used[r[0]]);
+  const id=pool[Math.floor(Math.random()*pool.length)][0];
+  TS.used[id]=1;TS.cur={id,lv:TS.lv,t0:0,t1:0,input:""};TS.phase="q";render();
+}
+function fastEnough(ms,a){return ms/1000<=a.length*.25+4;}
+function answerTest(give){
+  const c=TS.cur,it=BY[c.id];c.t1=performance.now();
+  c.input=give?"":$("#ans").value;
+  const r=give?{v:"ng",a:answers(it)[0]}:judge(c.input,it);
+  const right=r.v==="ok"||(r.v==="accent"&&S.opt.accent==="loose");
+  const fast=right&&fastEnough(c.t1-c.t0,r.a);
+  TS.log.push({id:c.id,lv:c.lv,right,fast,ms:Math.round(c.t1-c.t0)});
+  TS.res=r;TS.phase="a";TS.i++;
+  TS.lv=fast?Math.min(5,TS.lv+1):right?TS.lv:Math.max(1,TS.lv-1);
+  if(right)bell();else blip();
+  render();
+}
+function testScore(log){
+  const got=log.reduce((a,x)=>a+(x.right?x.lv*(x.fast?1:.7):0),0);
+  let max=0,l=3;for(let i=0;i<log.length;i++){max+=l;l=Math.min(5,l+1);}
+  return Math.min(100,Math.round(got/Math.max(1,max)*100));
+}
+function finishTest(){
+  const log=TS.log,half=log.slice(Math.floor(log.length/2));
+  const level=Math.max(1,Math.min(5,Math.round(half.reduce((a,x)=>a+x.lv,0)/half.length)));
+  const acc={};log.forEach(x=>{const a=acc[x.lv]=acc[x.lv]||[0,0];a[1]++;if(x.right)a[0]++;});
+  let known=0;
+  log.forEach(x=>{if(x.fast&&!S.cards[x.id]){rate(x.id,4);known++;}});
+  const prev=S.tests.length?S.tests[S.tests.length-1]:null;
+  const rec={d:dkey(),score:testScore(log),level,acc,
+    right:log.filter(x=>x.right).length,avg:Math.round(log.reduce((a,x)=>a+x.ms,0)/log.length/100)/10,known};
+  S.tests.push(rec);S.opt.level=level;save();
+  TS.phase="done";TS.rec=rec;TS.prev=prev;
+  Q=[];cur=null;buildQueue();
+  render();
+}
+function renderTest(){
+  if(TS.phase==="done"){renderTestResult();return;}
+  const c=TS.cur,it=BY[c.id];
+  let h='<div class="live"><span class="lv"><small>実力テスト</small><b>'+Math.min(TEST_N,TS.i+(TS.phase==="q"?1:0))+"</b><small>/ "+TEST_N+"</small></span>"+
+    '<span class="lv acc"><small>正解</small><b>'+TS.log.filter(x=>x.right).length+"</b></span></div>"+
+    '<div class="prog"><i style="width:'+Math.round(TS.i/TEST_N*100)+'%"></i></div>'+
+    '<section class="stage"><div class="scene"><span class="tag">'+esc(it.sc)+'</span><span>'+(TS.phase==="q"?"見本なしで打ちます":"答え合わせ")+'</span></div><div class="ja">'+esc(it.ja)+"</div>";
+  if(TS.phase==="q"){
+    h+='<form class="ans" id="ansf" autocomplete="off"><input id="ans" lang="fr" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="フランス語で"></form>'+
+      '<div class="keys">'+ACCENTS.map(x=>'<button type="button" data-k="'+x+'">'+x+"</button>").join("")+"</div>"+
+      '<div class="acts"><button class="btn" data-a="tgive">わからない</button><span class="sp"></span><button class="go" data-a="tcheck">答える <small>Enter</small></button></div>'+
+      (TS.i===0?'<p class="note">速く正しく打てると、次の問題が少し難しくなります。まちがえると易しくなります。</p>':"");
+  }else{
+    const r=TS.res,last=TS.log[TS.log.length-1],d=diffHtml(c.input,r.a);
+    h+='<div class="verdict '+(last.right?"ok":"ng")+'">'+(last.right?(last.fast?"正解です。":"正解です。少し時間がかかりました。"):c.input.trim()?"ここが違いました。":"答えはこうです。")+"<small>"+(last.ms/1000).toFixed(1)+" 秒</small></div>";
+    if(c.input.trim()&&!last.right)h+='<div class="mine fr" lang="fr">'+d.mine+"</div>";
+    h+='<div class="lbl">見本</div><div class="model s fr" lang="fr">'+(last.right?esc(r.a):d.model)+"</div>"+
+      '<div class="acts"><span class="sp"></span><button class="go" data-a="tnext">'+(TS.i>=TEST_N?"結果を見る":"次へ")+" <small>Enter</small></button></div>";
+  }
+  h+="</section>";
+  $("#app").innerHTML=h;
+  if(TS.phase==="q"){const inp=$("#ans");inp.focus();if(!c.t0)c.t0=performance.now();}
+}
+function renderTestResult(){
+  const r=TS.rec,p=TS.prev;
+  let msg;
+  if(!p)msg="これを最初の記録にします。ひと月に一度くらい受け直すと、伸びがわかります。";
+  else if(r.score>p.score)msg="前回（"+p.d+"）の "+p.score+" 点から "+(r.score-p.score)+" 点上がりました。";
+  else if(r.score===p.score)msg="前回（"+p.d+"）と同じ点です。";
+  else msg="前回（"+p.d+"）は "+p.score+" 点でした。問題は毎回変わるので、上下があるのはふつうです。";
+  let rows="";for(let l=1;l<=5;l++){const a=r.acc[l];if(a)rows+="<tr><td>段階 "+l+"</td><td>"+a[0]+" / "+a[1]+"</td></tr>";}
+  const h='<section class="stage big"><h2>実力テストの結果</h2>'+
+    '<div class="num">'+r.score+"<small>点（100点満点）</small></div>"+
+    '<div class="grade lvl">段階 '+r.level+"</div>"+
+    '<p class="msg">'+msg+"これからの新しい表現は、段階 "+r.level+" から出します。"+(r.known?"すぐに打てた "+r.known+" 個は、覚えている表現として扱います。":"")+"</p>"+
+    '<div class="stats"><div class="st"><small>正解</small><b>'+r.right+" / "+TEST_N+'</b></div><div class="st"><small>1問の平均</small><b>'+r.avg+' 秒</b></div></div>'+
+    '<table class="tbl"><tr><th>出た段階</th><th>正解</th></tr>'+rows+"</table>"+
+    '<div class="row c" style="margin-top:16px"><button class="go" data-a="home">練習を始める <small>Enter</small></button><button class="btn" data-a="records">記録</button></div></section>';
+  $("#app").innerHTML=h;
+  if(!TS.played){TS.played=true;music(r.score>=70?2:r.score>=40?1:0,r.score>=85,!!(p&&r.score>p.score));}
+}
+
+/* --- 記録のグラフ（SVG）。vals は [ラベル, 値] の並び --- */
+function lineChart(vals,max,unit){
+  if(!vals.length)return "";
+  const W=640,H=170,L=34,B=24,T=14,w=W-L-8,h=H-T-B,n=vals.length;
+  const x=i=>L+(n===1?w/2:i*w/(n-1)),y=v=>T+h-(v/max)*h;
+  let g="";[0,.5,1].forEach(f=>{const yy=T+h-f*h;g+='<line x1="'+L+'" x2="'+(W-8)+'" y1="'+yy+'" y2="'+yy+'" class="gl"/><text x="'+(L-6)+'" y="'+(yy+4)+'" class="ax" text-anchor="end">'+Math.round(max*f)+"</text>";});
+  const pts=vals.map((v,i)=>x(i)+","+y(v[1])).join(" ");
+  g+='<polyline points="'+pts+'" class="ln"/>';
+  vals.forEach((v,i)=>{g+='<circle cx="'+x(i)+'" cy="'+y(v[1])+'" r="4" class="dt"><title>'+v[0]+"："+v[1]+unit+"</title></circle>";
+    if(n<=12||i===n-1)g+='<text x="'+x(i)+'" y="'+(y(v[1])-9)+'" class="vl" text-anchor="middle">'+v[1]+"</text>";});
+  g+='<text x="'+L+'" y="'+(H-4)+'" class="ax">'+vals[0][0]+"</text>";
+  if(n>1)g+='<text x="'+(W-8)+'" y="'+(H-4)+'" class="ax" text-anchor="end">'+vals[n-1][0]+"</text>";
+  return '<svg class="chart" viewBox="0 0 '+W+" "+H+'" role="img">'+g+"</svg>";
+}
+function barChart(vals,max,unit){
+  const W=640,H=150,L=34,B=22,T=12,w=W-L-8,h=H-T-B,n=vals.length,bw=w/n;
+  let g="";[0,.5,1].forEach(f=>{const yy=T+h-f*h;g+='<line x1="'+L+'" x2="'+(W-8)+'" y1="'+yy+'" y2="'+yy+'" class="gl"/><text x="'+(L-6)+'" y="'+(yy+4)+'" class="ax" text-anchor="end">'+Math.round(max*f)+"</text>";});
+  vals.forEach((v,i)=>{if(v[1]==null)return;const bh=Math.max(2,v[1]/max*h);
+    g+='<rect x="'+(L+i*bw+bw*.18)+'" y="'+(T+h-bh)+'" width="'+(bw*.64)+'" height="'+bh+'" rx="2" class="br"><title>'+v[0]+"："+v[1]+unit+"</title></rect>";});
+  g+='<text x="'+L+'" y="'+(H-4)+'" class="ax">'+vals[0][0]+'</text><text x="'+(W-8)+'" y="'+(H-4)+'" class="ax" text-anchor="end">'+vals[n-1][0]+"</text>";
+  return '<svg class="chart" viewBox="0 0 '+W+" "+H+'" role="img">'+g+"</svg>";
+}
+function md(k){return k.slice(5).replace("-","/");}
+
 /* --- 記録 --- */
 function renderRecords(){
   const st=streak(),bs=bestStreak(),days=Object.keys(S.days).filter(k=>S.days[k].done).length;
@@ -521,6 +651,22 @@ function renderRecords(){
       '<div class="st"><small>とっさに書ける表現</small><b>'+mastered()+"</b></div>"+
       '<div class="st"><small>打った回数</small><b>'+S.total.rev+"</b></div>"+
     "</div>";
+  /* 実力テスト */
+  h+="<h3>実力テスト</h3>";
+  if(S.tests.length){
+    const t=S.tests[S.tests.length-1];
+    h+="<p>最新は "+t.d+" の "+t.score+" 点（段階 "+t.level+"、正解 "+t.right+" / "+TEST_N+"、1問平均 "+t.avg+" 秒）。受けた回数は "+S.tests.length+" 回です。</p>"+
+      lineChart(S.tests.slice(-20).map(x=>[md(x.d),x.score]),100,"点");
+  }else h+="<p>まだ受けていません。結果は点数と段階で残り、受け直すたびにグラフに加わります。</p>";
+  h+='<div class="row" style="margin-top:8px"><button class="btn" data-a="test">'+(S.tests.length?"受け直す":"テストを受ける")+"</button></div>";
+  /* 毎日の点（ここ30日） */
+  const dv=[],tv=[],d1=new Date();d1.setHours(0,0,0,0);
+  for(let i=29;i>=0;i--){const x=new Date(d1);x.setDate(d1.getDate()-i);const k=dkey(x),o=S.days[k];
+    const ok=o&&o.rev&&o.right!=null;dv.push([md(k),ok?Math.round(o.right/o.rev*100):null]);if(ok&&o.ms)tv.push(o.ms/o.rev/1000);}
+  h+="<h3>毎日の点（ここ30日）</h3>";
+  if(dv.some(v=>v[1]!=null)){
+    h+="<p>その日に正しく打てた割合です。"+(tv.length?"1問に答えるまでの平均は "+(tv.reduce((a,b)=>a+b,0)/tv.length).toFixed(1)+" 秒です。":"")+"</p>"+barChart(dv,100,"%");
+  }else h+="<p>今日の練習を終えると、ここに日ごとの割合が出ます。</p>";
   /* ここ10週間 */
   const cells=[],d0=new Date();d0.setHours(0,0,0,0);const start=new Date(d0);start.setDate(start.getDate()-69-((d0.getDay()+6)%7)+6);
   const dd=new Date(d0);dd.setDate(dd.getDate()-((d0.getDay()+6)%7)-63);
@@ -536,12 +682,15 @@ function renderRecords(){
     h+="<span>"+esc(SCENES[k])+'</span><span class="meter"><i style="width:'+Math.round(l/ids.length*100)+'%"></i></span><span>'+l+" / "+ids.length+"（とっさに "+m+"）</span>";
   });
   h+="</div>";
+  if(S.speed.hist&&S.speed.hist.length>1)h+="<h3>速さの回の推移</h3><p>日ごとのいちばん良い記録（字／分）です。</p>"+lineChart(S.speed.hist.slice(-30).map(x=>[md(x.d),x.c]),Math.max(100,Math.ceil(Math.max.apply(null,S.speed.hist.map(x=>x.c))/50)*50),"字／分");
   h+="<h3>速さの回のランキング</h3>";
   if(S.speed.rank.length)h+='<ol class="rank">'+S.speed.rank.map(r=>"<li>"+r.c+" 字／分　"+r.d+"（"+r.r.join(" → ")+"）</li>").join("")+"</ol>";
   else h+="<p>まだ記録がありません。今日の分を終えると、速さの回に進めます。</p>";
   h+="<h3>しくみ</h3>"+
     "<p>表現ごとに、次に出す日をこのアプリが決めます。よく覚えているものほど間が長くなり、忘れかけたころにまた出てきます（FSRS という計算方法を使っています）。</p>"+
     "<p>答えたあとのボタンは、自分の手応えで選んでください。色のついたボタンは、正誤とかかった時間から選んだおすすめです。</p>"+
+    "<p>表現には易しいほうから段階 1〜5 があります。新しい表現は、設定の「始める段階」から出ます。実力テストを受けると、この段階が自動で決まります。</p>"+
+    "<p>実力テストの点は、正解した問題の段階を足し（時間がかかったものは7割）、最高点で割って100点満点にしたものです。</p>"+
     "<p>「とっさに書ける表現」は、次に出るまでの間が "+MASTER_DAYS+" 日を超えたものの数です。</p>"+
     "<p>速さの回の点は、1分あたりに正しく打てた文字数から、ミスの数を引いたものです。級の目安：" +GRADES.map(g=>g[0]+" "+g[1]).join("、")+"。</p>"+
     "</section>";
@@ -554,6 +703,8 @@ function renderSetup(){
   let h='<section class="panel"><h2>設定</h2>'+
     '<div class="opt"><div class="t">1日の新しい表現</div><div class="row">'+[5,8,10,15].map(n=>ch("newPerDay",n,n+" 個")).join("")+"</div>"+
       "<p>復習の数は、その日に出る予定の数で決まります。新しい表現を増やすと、数日後の復習も増えます。</p></div>"+
+    '<div class="opt"><div class="t">始める段階</div><div class="row">'+[1,2,3,4,5].map(n=>ch("level",n,"段階 "+n)).join("")+"</div>"+
+      "<p>新しい表現をどの段階から出すかを決めます。段階 1〜3 は日常の決まり文句、段階 4〜5 は意見、改まった手紙、交渉、文章の組み立てに使う型です。実力テストを受けると自動で変わります。</p></div>"+
     '<div class="opt"><div class="t">話し手</div><div class="row">'+ch("gender","m","男性")+ch("gender","f","女性")+"</div>"+
       "<p>désolé／désolée のように、話し手で形が変わるところの見本を切り替えます。答え合わせでは、どちらで打っても正解にします。</p></div>"+
     '<div class="opt"><div class="t">アクサン</div><div class="row">'+ch("accent","loose","区別しない")+ch("accent","strict","区別する")+"</div>"+
@@ -588,11 +739,11 @@ document.addEventListener("click",e=>{
   const r=e.target.closest("[data-r]");if(r&&cur&&cur.phase==="result"){doRate(+r.dataset.r);return;}
   const o=e.target.closest("[data-o]");
   if(o){let v=o.dataset.v;v=v==="true"?true:v==="false"?false:/^\d+$/.test(v)?+v:v;S.opt[o.dataset.o]=v;save();
-    if(o.dataset.o==="newPerDay"){buildQueue();cur=null;}render();return;}
+    if(o.dataset.o==="newPerDay"||o.dataset.o==="level"){buildQueue();cur=null;}render();return;}
   const b=e.target.closest("[data-a]");
   if(!b){if(view==="speed")focusSink();return;}
   const a=b.dataset.a;
-  if(a==="home"){if(SP&&SP.state==="run")return;SP=null;clearInterval(timer);view=Q.length?"study":"done";render();}
+  if(a==="home"){if(SP&&SP.state==="run")return;SP=null;TS=null;clearInterval(timer);view=Q.length?"study":(today().done?"done":"study");render();}
   else if(a==="records"||a==="setup"){WIPE=false;view=a;render();}
   else if(a==="hideit"){cur.phase="type";render();}
   else if(a==="say"){speak(shown(BY[cur.id]),true);}
@@ -605,6 +756,11 @@ document.addEventListener("click",e=>{
   }
   else if(a==="more"){S.days[dkey()].nw=Math.max(0,S.days[dkey()].nw-5);buildQueue();view="study";cur=null;render();}
   else if(a==="speed"){startSpeed();}
+  else if(a==="test"){startTest();}
+  else if(a==="tcheck"){answerTest(false);}
+  else if(a==="tgive"){answerTest(true);}
+  else if(a==="tnext"){nextTest();}
+  else if(a==="tquit"){TS=null;view=Q.length?"study":"done";render();}
   else if(a==="nextround"){SP.round++;newRound();render();}
   else if(a==="quit"){clearInterval(timer);SP=null;view=Q.length?"study":"done";render();}
   else if(a==="export"){doExport();}
@@ -620,6 +776,14 @@ document.addEventListener("keydown",e=>{
     if(SP&&(SP.state==="between"||SP.state==="result")){if(e.key==="Enter"){e.preventDefault();if(SP.state==="between"){SP.round++;newRound();render();}else startSpeed();}return;}
     if(e.key==="Tab"){e.preventDefault();spHint();return;}
     if(e.key==="Backspace"){e.preventDefault();if(SP&&SP.pend){SP.pend=null;paintTyp();}return;}
+    return;
+  }
+  if(view==="test"&&TS){
+    if(e.key==="Escape"&&TS.phase!=="done"){e.preventDefault();TS=null;view=Q.length?"study":"done";render();return;}
+    if(TS.phase==="q"){if(e.key==="Enter"&&e.target.id==="ans"){e.preventDefault();answerTest(false);return;}
+      if(e.target.id==="ans"&&e.key.length===1)clack(e.key===" ");return;}
+    if(TS.phase==="a"&&e.key==="Enter"){e.preventDefault();nextTest();return;}
+    if(TS.phase==="done"&&e.key==="Enter"){e.preventDefault();TS=null;view=Q.length?"study":"done";render();return;}
     return;
   }
   if(view==="study"&&cur){
