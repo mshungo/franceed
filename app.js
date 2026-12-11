@@ -1,0 +1,661 @@
+/* Françeed：日本語を見て、フランス語をとっさに打つ練習。
+   1日の流れ＝復習（FSRS が決めた日に出る）→ 新しい表現 → 速さの回（同じ表現を、制限時間を縮めながら3回打つ）。
+   記録はこの端末のブラウザ（localStorage の franceed_v1）にだけ保存し、どこにも送らない。 */
+"use strict";
+
+const KEY="franceed_v1";
+const LIMITS=[90,70,50];                 // 速さの回：1〜3回目の制限時間（秒）
+const SPEED_SET=8;                       // 速さの回で使う表現の数
+const MASTER_DAYS=21;                    // 記憶の安定度がこの日数を超えたら「とっさに書ける」と数える
+/* 速さの回の級（1分あたりの正しい文字数）。自分の記録を見て直してよい */
+const GRADES=[["SS",260],["S",210],["A",170],["B",130],["C",90],["D",50],["E",0]];
+const ACCENTS=["é","è","ê","à","â","ç","ù","û","î","ï","ô","ë","œ"];
+
+/* ---------- 保存 ---------- */
+let S;
+function blank(){
+  return {opt:{newPerDay:8,gender:"m",accent:"loose",se:true,voice:true},
+    cards:{},myAlt:{},days:{},speed:{best:0,rank:[]},total:{rev:0,ok:0}};
+}
+function load(){
+  try{const j=JSON.parse(localStorage.getItem(KEY));if(j&&j.opt){const b=blank();S=Object.assign(b,j);S.opt=Object.assign(blank().opt,j.opt);return;}}catch(e){}
+  S=blank();
+}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}}
+
+/* ---------- 日付 ---------- */
+function dkey(d){d=d||new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+function endOfToday(){const d=new Date();d.setHours(23,59,59,999);return d;}
+function dayOf(k){const [y,m,d]=k.split("-").map(Number);return new Date(y,m-1,d);}
+function today(){const k=dkey();if(!S.days[k])S.days[k]={rev:0,nw:0,ok:0,done:false};return S.days[k];}
+/* 連続日数：1日あけてもつながる。2日あくと切れる */
+function streak(){
+  const ks=Object.keys(S.days).filter(k=>S.days[k].done).sort().reverse();
+  if(!ks.length)return 0;
+  const gap=(a,b)=>Math.round((dayOf(a)-dayOf(b))/864e5);
+  if(gap(dkey(),ks[0])>2)return 0;
+  let n=1;
+  for(let i=1;i<ks.length;i++){if(gap(ks[i-1],ks[i])<=2)n++;else break;}
+  return n;
+}
+function bestStreak(){
+  const ks=Object.keys(S.days).filter(k=>S.days[k].done).sort();
+  let best=0,n=0;
+  for(let i=0;i<ks.length;i++){n=(i&&Math.round((dayOf(ks[i])-dayOf(ks[i-1]))/864e5)<=2)?n+1:1;best=Math.max(best,n);}
+  return best;
+}
+
+/* ---------- 表現 ---------- */
+const BY={};ITEMS.forEach(r=>BY[r[0]]={id:r[0],fn:r[1],ja:r[2],fr:r[3],alt:r[4],sc:SCENES[r[0][0]]});
+/* {男|女} を話し手の性に合わせる */
+function gx(s,g){return s.replace(/\{([^|}]*)\|([^}]*)\}/g,(m,a,b)=>(g||S.opt.gender)==="f"?b:a);}
+function shown(it){return gx(it.fr);}
+function answers(it){
+  const out=[],add=s=>{["m","f"].forEach(g=>{const v=gx(s,g);if(out.indexOf(v)<0)out.push(v);});};
+  add(it.fr);it.alt.forEach(add);(S.myAlt[it.id]||[]).forEach(add);
+  /* 話し手の性に合う形を先に */
+  const me=gx(it.fr);return [me].concat(out.filter(x=>x!==me));
+}
+/* 新しく出す順：場面が続かないように、場面ごとに1つずつ順に並べる */
+const ORDER=(()=>{
+  const g={};ITEMS.forEach(r=>{(g[r[0][0]]=g[r[0][0]]||[]).push(r[0]);});
+  const ks=Object.keys(SCENES),out=[];
+  for(let i=0;i<30;i++)ks.forEach(k=>{if(g[k]&&g[k][i])out.push(g[k][i]);});
+  return out;
+})();
+
+/* ---------- 答え合わせ ---------- */
+function norm(s,loose){
+  s=String(s).normalize("NFC").toLowerCase()
+    .replace(/[’‘`´]/g,"'").replace(/[«»“”"]/g," ").replace(/[.,!?;:…()  ]/g," ")
+    .replace(/\s+/g," ").trim();
+  if(loose)s=s.replace(/œ/g,"oe").replace(/æ/g,"ae").normalize("NFD").replace(/[̀-ͯ]/g,"").normalize("NFC");
+  return s;
+}
+function words(s){return norm(s,true).split(" ").filter(Boolean);}
+/* 単語の並びの最長一致（どの語が合っていたかを示すため） */
+function lcs(a,b){
+  const m=a.length,n=b.length,t=[];for(let i=0;i<=m;i++){t.push(new Array(n+1).fill(0));}
+  for(let i=m-1;i>=0;i--)for(let j=n-1;j>=0;j--)t[i][j]=a[i]===b[j]?t[i+1][j+1]+1:Math.max(t[i+1][j],t[i][j+1]);
+  const ia=new Set(),ib=new Set();let i=0,j=0;
+  while(i<m&&j<n){if(a[i]===b[j]){ia.add(i);ib.add(j);i++;j++;}else if(t[i+1][j]>=t[i][j+1])i++;else j++;}
+  return {len:t[0][0],ia,ib};
+}
+function judge(input,it){
+  const as=answers(it),strict=norm(input,false),loose=norm(input,true);
+  for(const a of as)if(norm(a,false)===strict)return {v:"ok",a};
+  for(const a of as)if(norm(a,true)===loose)return {v:"accent",a};
+  /* いちばん近い答え */
+  const w=words(input);let best=as[0],bs=-1;
+  for(const a of as){const r=lcs(w,words(a));const sc=r.len*2-Math.abs(words(a).length-w.length)*.1;if(sc>bs){bs=sc;best=a;}}
+  return {v:"ng",a:best};
+}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+/* 自分の答えと見本を並べ、合わなかった語に印をつける */
+function diffHtml(input,ans){
+  const a=input.trim().split(/\s+/).filter(Boolean),b=ans.trim().split(/\s+/);
+  const r=lcs(a.map(x=>norm(x,true)),b.map(x=>norm(x,true)));
+  return {
+    mine:a.map((x,i)=>r.ia.has(i)?esc(x):'<span class="x">'+esc(x)+"</span>").join(" "),
+    model:b.map((x,i)=>r.ib.has(i)||!norm(x,true)?esc(x):'<span class="miss">'+esc(x)+"</span>").join(" ")
+  };
+}
+
+/* ---------- 復習の間隔（FSRS） ---------- */
+let SCH=null;
+function revive(c){return Object.assign({},c,{dueAt:new Date(c.dueAt),lastReviewAt:c.lastReviewAt?new Date(c.lastReviewAt):null});}
+function rate(id,grade){
+  const now=new Date();
+  const card=S.cards[id]?revive(S.cards[id]):SCH.newCard({now});
+  const r=SCH.review({card,grade,now});
+  S.cards[id]=JSON.parse(JSON.stringify(r.card));
+  return r.card;
+}
+function mastered(){return Object.values(S.cards).filter(c=>c.state===2&&c.stability>=MASTER_DAYS).length;}
+function learned(){return Object.keys(S.cards).length;}
+
+/* ---------- 音（Dactylo と同じ作り。すべてその場で合成する） ---------- */
+let actx=null,out=null,nz=null,mus=[];
+function wake(){
+  try{
+    if(!actx){
+      const A=window.AudioContext||window.webkitAudioContext;
+      if(A){
+        actx=new A();
+        const sh=actx.createWaveShaper(),cv=new Float32Array(2049);
+        for(let i=0;i<cv.length;i++)cv[i]=Math.tanh((i/1024-1)*2)/Math.tanh(2);
+        sh.curve=cv;out=actx.createGain();out.gain.value=.6;out.connect(sh);sh.connect(actx.destination);
+      }
+    }
+    if(actx&&actx.state!=="running"){const p=actx.resume();if(p&&p.catch)p.catch(()=>{});}
+  }catch(e){}
+}
+function sound(){return !!(S.opt.se&&actx&&out);}
+function tone(f,at,dur,type,vol){
+  const o=actx.createOscillator(),g=actx.createGain();
+  o.type=type;o.frequency.setValueAtTime(f,at);
+  g.gain.setValueAtTime(.0001,at);g.gain.exponentialRampToValueAtTime(vol,at+.004);g.gain.exponentialRampToValueAtTime(.001,at+dur);
+  o.connect(g);g.connect(out);o.start(at);o.stop(at+dur+.02);
+}
+function noise(){
+  if(nz)return nz;
+  const n=Math.floor(actx.sampleRate*.3);nz=actx.createBuffer(1,n,actx.sampleRate);
+  const a=nz.getChannelData(0);for(let i=0;i<n;i++)a[i]=Math.random()*2-1;return nz;
+}
+function burst(at,dur,type,freq,q,vol){
+  const s=actx.createBufferSource(),f=actx.createBiquadFilter(),g=actx.createGain();
+  s.buffer=noise();f.type=type;f.frequency.value=freq;f.Q.value=q;
+  g.gain.setValueAtTime(vol,at);g.gain.exponentialRampToValueAtTime(.0001,at+dur);
+  s.connect(f);f.connect(g);g.connect(out);s.start(at,Math.random()*.1);s.stop(at+dur+.01);
+}
+const VOL=.8;
+/* 打鍵音：軽いクリック。低い音は入れない */
+function clack(space){
+  if(!sound())return;
+  try{const t=actx.currentTime,v=.9+Math.random()*.2;
+    burst(t,.022,"bandpass",(space?1500:2600)*v,1.4,(space?.5:.42)*VOL);burst(t+.012,.05,"highpass",5200*v,.7,.1*VOL);}catch(e){}
+}
+function blip(){
+  if(!sound())return;
+  try{const t=actx.currentTime,o=actx.createOscillator(),g=actx.createGain();
+    o.type="sine";o.frequency.value=196;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.12*VOL,t+.012);g.gain.exponentialRampToValueAtTime(.0001,t+.07);
+    o.connect(g);g.connect(out);o.start(t);o.stop(t+.09);}catch(e){}
+}
+function bell(){if(sound()){try{const t=actx.currentTime+.04;tone(2093,t,.6,"sine",.07);tone(3136,t,.35,"sine",.028);}catch(e){}}}
+function pip(last){if(sound()){try{tone(last?1318.5:880,actx.currentTime,last?.3:.09,"triangle",.09);}catch(e){}}}
+/* 短い曲：[高さ（MIDI番号）, 始まり（拍）, 長さ（拍）]。1拍は 0.15 秒。Dactylo の曲を使う */
+const BEAT=.15,MUSIC_VOL=.5;
+const TUNES=[
+  {mel:[[76,0,1],[79,1,1],[84,2,3]],pad:[[[60,64,67],0,5]],bass:[[48,0,5]],end:5},
+  {mel:[[72,0,1],[76,1,1],[79,2,1],[84,3,2],[81,5,1],[83,6,1],[84,7,4]],
+   pad:[[[60,64,67],0,5],[[53,57,60],5,1],[[55,59,62],6,1],[[48,55,60,64,67],7,4]],bass:[[48,0,5],[41,5,1],[43,6,1],[48,7,4]],end:11},
+  {mel:[[72,0,1],[76,1,1],[79,2,1],[84,3,2],[79,5,1],[81,6,1],[83,7,1],[84,8,1.5],[86,9.5,.5],[88,10,2],[86,12,1],[83,13,1],[84,14,5]],
+   pad:[[[60,64,67],0,6],[[59,62,67],6,2],[[53,57,60],8,2],[[55,60,64],10,2],[[55,59,62],12,2],[[48,55,60,64,67],14,5]],
+   bass:[[48,0,3],[48,3,3],[43,6,2],[41,8,2],[43,10,2],[43,12,2],[48,14,5]],end:19}
+];
+function note(m,at,dur,type,v0){
+  const o=actx.createOscillator(),g=actx.createGain(),hold=at+Math.max(.03,dur*.65),vol=v0*MUSIC_VOL;
+  o.type=type;o.frequency.value=440*Math.pow(2,(m-69)/12);
+  g.gain.setValueAtTime(.0001,at);g.gain.exponentialRampToValueAtTime(vol,at+.015);
+  g.gain.setValueAtTime(vol,hold);g.gain.exponentialRampToValueAtTime(.0001,at+dur+.18);
+  o.connect(g);g.connect(out);o.start(at);o.stop(at+dur+.2);mus.push(o);
+}
+function stopMusic(){mus.forEach(o=>{try{o.stop();}catch(e){}});mus=[];}
+/* lv：0＝短い曲、1＝ふつう、2＝長い曲。top で1オクターブ上を重ね、best で最後に二音足す */
+function music(lv,top,best){
+  if(!sound())return;
+  try{
+    stopMusic();const T=TUNES[lv],t=actx.currentTime+.12;
+    T.mel.forEach(n=>{note(n[0],t+n[1]*BEAT,n[2]*BEAT,"triangle",.3);note(n[0],t+n[1]*BEAT,n[2]*BEAT,"square",.035);
+      if(top)note(n[0]+12,t+n[1]*BEAT,n[2]*BEAT,"sine",.1);});
+    T.pad.forEach(c=>c[0].forEach(m=>note(m,t+c[1]*BEAT,c[2]*BEAT,"sine",.075)));
+    T.bass.forEach(n=>note(n[0],t+n[1]*BEAT,n[2]*BEAT,"triangle",.2));
+    if(top)[84,88,91,96,100].forEach((m,i)=>note(m,t+(T.end-4+i*.5)*BEAT,.5*BEAT,"sine",.13));
+    if(best)[91,96].forEach((m,i)=>note(m,t+(T.end+.5+i)*BEAT,(i?3:1)*BEAT,"triangle",.2));
+  }catch(e){}
+}
+
+/* ---------- 読み上げ ---------- */
+let VOICE=null;
+function frVoice(){
+  if(VOICE)return VOICE;
+  try{const vs=speechSynthesis.getVoices().filter(v=>/^fr(-|_|$)/i.test(v.lang));
+    VOICE=vs.find(v=>/fr[-_]FR/i.test(v.lang)&&/natural|google|online/i.test(v.name))||vs.find(v=>/fr[-_]FR/i.test(v.lang))||vs[0]||null;}catch(e){}
+  return VOICE;
+}
+if(window.speechSynthesis)speechSynthesis.onvoiceschanged=()=>{VOICE=null;};
+function speak(text,force){
+  if(!force&&!S.opt.voice)return;
+  try{const v=frVoice();if(!v)return;const u=new SpeechSynthesisUtterance(text);u.voice=v;u.lang=v.lang;u.rate=.92;speechSynthesis.cancel();speechSynthesis.speak(u);}catch(e){}
+}
+function canSpeak(){return !!(window.speechSynthesis&&frVoice());}
+
+/* ---------- 画面のしくみ ---------- */
+const $=s=>document.querySelector(s);
+let view="study";       // study / done / speed / records / setup
+let Q=[];               // 今日の残り：{id, kind:"rev"|"new"|"again"}
+let sess={n:0,total:0,ok:0,seen:[]};
+let cur=null;           // いまの問題：{id, kind, phase:"show"|"type"|"result", t0, input, res, sug}
+
+function buildQueue(){
+  const end=endOfToday().getTime(),td=today();
+  const due=Object.keys(S.cards).filter(id=>BY[id]&&new Date(S.cards[id].dueAt).getTime()<=end)
+    .sort((a,b)=>new Date(S.cards[a].dueAt)-new Date(S.cards[b].dueAt)).slice(0,120);
+  const left=Math.max(0,S.opt.newPerDay-td.nw);
+  const fresh=ORDER.filter(id=>!S.cards[id]).slice(0,left);
+  Q=due.map(id=>({id,kind:"rev"}));
+  /* 新しい表現は、復習の合間に少しずつ混ぜる */
+  fresh.forEach((id,i)=>Q.splice(Math.min(Q.length,(i+1)*3+i),0,{id,kind:"new"}));
+  sess={n:0,total:Q.length,ok:0,seen:sess.seen||[]};
+}
+function render(){
+  stopMusic();
+  menu();
+  if(view==="study")renderStudy();
+  else if(view==="done")renderDone();
+  else if(view==="speed")renderSpeed();
+  else if(view==="records")renderRecords();
+  else if(view==="setup")renderSetup();
+}
+function menu(){
+  const m=$("#menu");
+  if(view==="speed"&&SP&&SP.state==="run"){m.innerHTML='<button class="btn" data-a="quit">やめる <small>Esc</small></button>';return;}
+  const b=(a,t)=>'<button class="btn'+(view===a?" on":"")+'" data-a="'+a+'">'+t+"</button>";
+  m.innerHTML=(view==="study"||view==="done"?"":b("home","今日の練習"))+b("records","記録")+b("setup","設定");
+}
+function liveBar(){
+  const st=streak();
+  return '<div class="live">'+
+    '<span class="lv hot"><small>連続</small><b>'+st+'</b><small>日</small></span>'+
+    '<span class="lv"><small>今日の残り</small><b>'+Q.length+"</b></span>"+
+    '<span class="lv acc"><small>とっさに書ける表現</small><b>'+mastered()+"</b></span></div>";
+}
+function progBar(){
+  const tot=Math.max(1,sess.n+Q.length);return '<div class="prog"><i style="width:'+Math.round(sess.n/tot*100)+'%"></i></div>';
+}
+
+/* --- 今日の練習 --- */
+function nextCard(){
+  if(!Q.length){finishDay();return;}
+  const q=Q[0];cur={id:q.id,kind:q.kind,phase:q.kind==="new"?"show":"type",t0:0,input:"",res:null,sug:3};
+  render();
+}
+function renderStudy(){
+  if(!cur){nextCard();return;}
+  const it=BY[cur.id],head='<div class="scene"><span class="tag">'+esc(it.sc)+"</span>"+(cur.kind==="new"?'<span class="nw">新しい表現</span>':cur.kind==="again"?"<span>もう一度</span>":"<span>復習</span>")+"</div>";
+  let h=liveBar()+progBar()+'<section class="stage">'+head+'<div class="ja">'+esc(it.ja)+"</div>";
+  if(cur.phase==="show"){
+    h+='<div class="model fr" lang="fr">'+esc(shown(it))+"</div>"+
+      '<p class="note">一度声に出して読んでから、隠して打ってみましょう。</p>'+
+      '<div class="acts">'+(canSpeak()?'<button class="spk" data-a="say">もう一度聞く</button>':"")+'<span class="sp"></span><button class="go" data-a="hideit">隠して打つ <small>Enter</small></button></div>';
+  }else if(cur.phase==="type"){
+    h+='<form class="ans" id="ansf" autocomplete="off"><input id="ans" lang="fr" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="フランス語で"></form>'+
+      '<div class="keys">'+ACCENTS.map(c=>'<button type="button" data-k="'+c+'">'+c+"</button>").join("")+"</div>"+
+      '<div class="acts"><button class="btn" data-a="giveup">わからない</button><span class="sp"></span><button class="go" data-a="check">答える <small>Enter</small></button></div>';
+  }else{
+    const r=cur.res,d=diffHtml(cur.input,r.a),sec=((cur.t1-cur.t0)/1000).toFixed(1);
+    const vtxt=r.v==="ok"?"正解です。":r.v==="accent"?(S.opt.accent==="loose"?"正解です。アクサンだけ違っていました。":"アクサンが違います。"):cur.input.trim()?"ここが違いました。":"答えはこうです。";
+    h+='<div class="verdict '+(r.v==="ng"||(r.v==="accent"&&S.opt.accent!=="loose")?"ng":"ok")+'">'+vtxt+"<small>"+sec+" 秒</small></div>";
+    if(cur.input.trim()&&r.v!=="ok")h+='<div class="mine fr" lang="fr">'+d.mine+"</div>";
+    h+='<div class="lbl">見本</div><div class="model s fr" lang="fr">'+(r.v==="ok"?esc(r.a):d.model)+"</div>";
+    const others=answers(it).filter(a=>a!==r.a);
+    if(others.length)h+='<details class="alts"><summary>ほかの言い方（'+others.length+"）</summary><ul>"+others.map(a=>'<li lang="fr">'+esc(a)+"</li>").join("")+"</ul></details>";
+    h+='<div class="acts">'+(canSpeak()?'<button class="spk" data-a="sayans">読み上げを聞く</button>':"")+'<span class="sp"></span>'+
+      (r.v!=="ok"&&cur.input.trim()?'<button class="btn" data-a="mine">自分の答えでも合っている</button>':"")+"</div>";
+    const R=[[1,"もう一度","すぐまた出す"],[2,"難しかった","少し早めに"],[3,"できた","ふつうの間隔"],[4,"簡単","間隔を長く"]];
+    h+='<div class="rates">'+R.map(x=>'<button class="rate'+(x[0]===cur.sug?" sug":"")+'" data-r="'+x[0]+'"><b>'+x[1]+" <kbd>"+x[0]+"</kbd></b><small>"+x[2]+"</small></button>").join("")+"</div>"+
+      '<p class="note">色のついたボタンは Enter でも押せます。</p>';
+  }
+  h+="</section>";
+  $("#app").innerHTML=h;
+  if(cur.phase==="type"){const inp=$("#ans");inp.value=cur.input;inp.focus();if(!cur.t0)cur.t0=performance.now();}
+  if(cur.phase==="show"&&!cur.spoken){cur.spoken=true;speak(shown(it));}
+}
+function checkAnswer(give){
+  const it=BY[cur.id];cur.t1=performance.now();
+  if(!give)cur.input=$("#ans").value;else cur.input="";
+  if(give){cur.res={v:"ng",a:answers(it)[0]};}
+  else cur.res=judge(cur.input,it);
+  cur.sug=suggest(cur.res.v,cur.t1-cur.t0,cur.res.a);
+  cur.phase="result";
+  if(cur.res.v==="ok"||(cur.res.v==="accent"&&S.opt.accent==="loose"))bell();else blip();
+  render();
+  if(cur.res.v!=="ok")speak(cur.res.a);
+}
+/* おすすめの評価：まちがい→もう一度。合っていれば、かかった時間で分ける（文字数あたり） */
+function suggest(v,ms,a){
+  if(v==="ng")return 1;
+  if(v==="accent"&&S.opt.accent!=="loose")return 2;
+  const n=a.length,s=ms/1000;
+  if(cur.kind!=="rev")return 3;
+  if(s>Math.max(14,n*.55))return 2;
+  if(s<n*.22+2)return 4;
+  return 3;
+}
+function doRate(g){
+  const id=cur.id,td=today(),c=rate(id,g);
+  if(cur.kind==="new")td.nw++;
+  if(cur.kind!=="again"){td.rev++;S.total.rev++;sess.n++;}
+  if(g>=3){td.ok++;S.total.ok++;}
+  if(sess.seen.indexOf(id)<0)sess.seen.push(id);
+  Q.shift();
+  /* まだ覚えきれていないもの（数分後にまた出す予定のもの）は、今日のうちにもう一度出す */
+  if(new Date(c.dueAt).getTime()<=Date.now()+20*60*1000)Q.splice(Math.min(Q.length,3),0,{id,kind:"again"});
+  save();cur=null;nextCard();
+}
+function finishDay(){
+  const td=today(),first=!td.done;td.done=true;save();
+  view="done";DONE={first};render();
+}
+let DONE={first:false};
+function renderDone(){
+  const td=today(),st=streak(),m=mastered();
+  const acc=td.rev?Math.round(td.ok/td.rev*100):0;
+  let h=liveBar()+'<section class="stage big">'+
+    "<h2>今日の分はおしまいです。</h2>"+
+    "<p>"+(st>1?"これで "+st+" 日続きました。":"今日から数えはじめます。")+"明日もこの調子でいきましょう。</p>"+
+    '<div class="stats">'+
+      '<div class="st"><small>打った表現</small><b>'+td.rev+"</b></div>"+
+      '<div class="st"><small>新しく覚えた表現</small><b>'+td.nw+"</b></div>"+
+      '<div class="st"><small>できた割合</small><b>'+acc+"%</b></div>"+
+      '<div class="st"><small>とっさに書ける表現</small><b>'+m+"</b></div>"+
+    "</div>"+
+    '<p class="msg">仕上げに、今日の表現を速さの回で打ってみませんか。同じ表現を、時間を縮めながら3回打ちます。</p>'+
+    '<div class="row c" style="margin-top:14px">'+
+      (speedPool().length?'<button class="go" data-a="speed">速さの回へ <small>Enter</small></button>':"")+
+      (learned()<ITEMS.length?'<button class="btn" data-a="more">新しい表現をあと5つ</button>':"")+
+    "</div></section>";
+  $("#app").innerHTML=h;
+  if(DONE.first){DONE.first=false;music(1,false,false);}
+}
+
+/* --- 速さの回 --- */
+let SP=null,timer=null;
+function speedPool(){
+  let ids=sess.seen.slice();
+  if(ids.length<SPEED_SET){
+    const more=Object.keys(S.cards).filter(id=>ids.indexOf(id)<0&&BY[id]).sort((a,b)=>new Date(S.cards[b].lastReviewAt||0)-new Date(S.cards[a].lastReviewAt||0));
+    ids=ids.concat(more).slice(0,SPEED_SET);
+  }
+  return ids.slice(0,SPEED_SET);
+}
+/* 打つ文：最後の句読点と、その前の空白は打たなくてよい */
+function target(id){return shown(BY[id]).replace(/[\s ]*[.!?…]+$/,"").replace(/,$/,"");}
+function startSpeed(){
+  const ids=speedPool();if(!ids.length)return;
+  SP={ids,round:0,rounds:[],state:"wait"};newRound();view="speed";render();
+}
+function newRound(){
+  const ids=SP.ids.slice().sort(()=>Math.random()-.5);
+  Object.assign(SP,{order:ids,qi:0,pos:0,pend:null,hint:new Set(),ok:0,miss:0,hints:0,done:0,left:LIMITS[SP.round],t0:0,state:"wait",lastPip:99});
+}
+function spTarget(){return target(SP.order[SP.qi%SP.order.length]);}
+function renderSpeed(){
+  if(SP.state==="between"||SP.state==="result"){renderSpeedResult();return;}
+  const lim=LIMITS[SP.round],it=BY[SP.order[SP.qi%SP.order.length]],t=spTarget();
+  let h='<div class="live"><span class="lv"><small>回</small><b>'+(SP.round+1)+'</b><small>/ 3</small></span>'+
+    '<span class="lv acc"><small>スコア</small><b id="spScore">'+(SP.ok-SP.miss)+"</b></span>"+
+    '<span class="lv"><small>ミス</small><b id="spMiss">'+SP.miss+"</b></span>"+
+    '<span class="lv"><small>打ち終えた文</small><b id="spDone">'+SP.done+"</b></span></div>"+
+    '<div class="clock" id="clock"><div class="bar"><i id="clk" style="width:'+(SP.left/lim*100)+'%"></i></div><div class="left"><b id="sec">'+Math.ceil(SP.left)+"</b>秒</div></div>"+
+    '<section class="stage run" id="stage"><div class="scene"><span class="tag">'+esc(it.sc)+"</span><span>"+(SP.round+1)+" 回目</span></div>"+
+    '<div class="ja">'+esc(it.ja)+'</div><div class="typ fr" lang="fr" id="typ">'+typHtml(t)+"</div>";
+  if(SP.state==="wait")h+='<div class="wait"><b>'+(SP.round+1)+" 回目は "+lim+' 秒です。</b>キーを打つと始まります。<kbd>Tab</kbd> で次の1文字が見えます。</div>';
+  h+='<input class="sink" id="sink" lang="fr" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></section>';
+  $("#app").innerHTML=h;
+  focusSink();
+}
+function focusSink(){const s=$("#sink");if(s)s.focus();}
+function typHtml(t){
+  const parts=t.split(/( )/);let i=0,h="";
+  parts.forEach(p=>{
+    if(p===" "){h+='<span class="u sp'+(i<SP.pos?" ok":"")+(i===SP.pos?" cur":"")+'"> </span>';i++;return;}
+    h+='<span class="w">';
+    for(const ch of p){
+      let cls="u";
+      if(i<SP.pos)cls+=SP.hint.has(i)?" hint":" ok";
+      else if(i===SP.pos){cls+=" cur";if(SP.pend)cls+=" pend";}
+      const show=i<SP.pos?ch:(i===SP.pos&&SP.pend?SP.pend:ch);
+      h+='<span class="'+cls+'">'+esc(show)+"</span>";i++;
+    }
+    h+="</span>";
+  });
+  return h;
+}
+function paintTyp(){const t=$("#typ");if(t)t.innerHTML=typHtml(spTarget());
+  const a=$("#spScore");if(a)a.textContent=SP.ok-SP.miss;const b=$("#spMiss");if(b)b.textContent=SP.miss;const c=$("#spDone");if(c)c.textContent=SP.done;}
+const BASE={"é":"e","è":"e","ê":"e","ë":"e","à":"a","â":"a","ä":"a","ç":"c","ù":"u","û":"u","ü":"u","î":"i","ï":"i","ô":"o","ö":"o","ÿ":"y","œ":"o","æ":"a"};
+const MARK={"é":"'","è":"`","à":"`","ù":"`","ê":"^","â":"^","î":"^","ô":"^","û":"^","ë":'"',"ï":'"',"ü":'"',"ÿ":'"',"ç":",","œ":"e","æ":"e"};
+function same(a,b){
+  a=a.toLowerCase();b=b.toLowerCase();if(a===b)return true;
+  if((a==="'"||a==="’")&&(b==="'"||b==="’"))return true;
+  if(b===" "&&(a===" "||a===" "))return true;
+  return false;
+}
+function spKey(ch){
+  if(SP.state==="wait"){SP.state="run";SP.t0=performance.now();tick();menu();const w=document.querySelector(".wait");if(w)w.remove();}
+  if(SP.state!=="run")return;
+  const t=spTarget(),exp=t[SP.pos],lc=exp.toLowerCase();
+  if(SP.pend){
+    /* アクサンの2打目（e のあとの ' など） */
+    SP.pend=null;
+    if(ch===MARK[lc]){good();return;}
+    bad();paintTyp();return;
+  }
+  if(same(ch,exp)){good();return;}
+  if(BASE[lc]&&ch.toLowerCase()===BASE[lc]){
+    if(S.opt.accent==="loose"){good();return;}
+    SP.pend=ch;clack(false);paintTyp();return;
+  }
+  bad();
+}
+function good(){
+  const t=spTarget();clack(t[SP.pos]===" ");SP.ok++;SP.pos++;
+  if(SP.pos>=t.length){SP.done++;SP.qi++;SP.pos=0;SP.hint=new Set();bell();
+    if(SP.qi%SP.order.length===0&&SP.qi>=SP.order.length*2){endRound();return;}
+    renderSpeed();return;}
+  paintTyp();
+}
+function bad(){
+  SP.miss++;blip();const s=$("#stage");if(s){s.classList.add("miss");setTimeout(()=>s.classList.remove("miss"),140);}paintTyp();
+}
+function spHint(){
+  if(SP.state!=="run"&&SP.state!=="wait")return;
+  if(SP.state==="wait"){SP.state="run";SP.t0=performance.now();tick();menu();}
+  const t=spTarget();SP.pend=null;SP.hint.add(SP.pos);SP.hints++;SP.pos++;
+  if(SP.pos>=t.length){SP.done++;SP.qi++;SP.pos=0;SP.hint=new Set();renderSpeed();return;}
+  paintTyp();
+}
+function tick(){
+  clearInterval(timer);
+  const lim=LIMITS[SP.round];
+  timer=setInterval(()=>{
+    if(!SP||SP.state!=="run"){clearInterval(timer);return;}
+    SP.left=Math.max(0,lim-(performance.now()-SP.t0)/1000);
+    const c=$("#clk"),s=$("#sec"),k=$("#clock");
+    if(c)c.style.width=(SP.left/lim*100)+"%";if(s)s.textContent=Math.ceil(SP.left);if(k)k.classList.toggle("low",SP.left<=5);
+    const sec=Math.ceil(SP.left);if(sec<=5&&sec<SP.lastPip&&sec>0){SP.lastPip=sec;pip(sec===1);}
+    if(SP.left<=0)endRound();
+  },100);
+}
+/* 1分あたりの正しい文字数。全部の文を2巡し終えたときは、かかった時間で割る */
+function endRound(){
+  clearInterval(timer);
+  const used=Math.max(1,Math.min(LIMITS[SP.round],(performance.now()-SP.t0)/1000));
+  const score=SP.ok-SP.miss,cpm=Math.max(0,Math.round(score/used*60));
+  SP.rounds.push({score,cpm,miss:SP.miss,hints:SP.hints,done:SP.done});
+  if(SP.round<2){SP.state="between";}
+  else{SP.state="result";saveSpeed();}
+  view="speed";render();
+}
+function gradeOf(cpm){return GRADES.find(g=>cpm>=g[1]);}
+function saveSpeed(){
+  const best=Math.max.apply(null,SP.rounds.map(r=>r.cpm)),prev=S.speed.best||0;
+  SP.best=best;SP.newBest=best>prev;
+  if(SP.newBest)S.speed.best=best;
+  const rec={c:best,d:dkey(),r:SP.rounds.map(r=>r.cpm)};
+  S.speed.rank.push(rec);S.speed.rank.sort((a,b)=>b.c-a.c);S.speed.rank=S.speed.rank.slice(0,10);
+  SP.rankPos=S.speed.rank.indexOf(rec);
+  save();
+}
+function renderSpeedResult(){
+  const r=SP.rounds[SP.rounds.length-1];
+  let h='<section class="stage big">';
+  if(SP.state==="between"){
+    const g=gradeOf(r.cpm),nx=LIMITS[SP.round+1];
+    h+="<h2>"+(SP.round+1)+" 回目、おつかれさまでした。</h2>"+
+      '<div class="num">'+r.cpm+"<small>字／分</small></div>"+
+      '<div class="grade'+(GRADES.indexOf(g)<=1?" top":"")+'">'+g[0]+"</div>"+
+      "<p>次は同じ表現を "+nx+" 秒で打ちます。"+(SP.round===0?"少し急ぐくらいでちょうどいいはずです。":"最後の回です。")+"</p>"+
+      '<div class="row c" style="margin-top:16px"><button class="go" data-a="nextround">次の回へ <small>Enter</small></button></div>';
+    h+="</section>";$("#app").innerHTML=h;
+    music(0,false,false);return;
+  }
+  const best=SP.best,g=gradeOf(best),gi=GRADES.indexOf(g),mx=Math.max.apply(null,SP.rounds.map(x=>x.cpm).concat([1]));
+  const up=SP.rounds[2].cpm-SP.rounds[0].cpm;
+  let msg;
+  if(SP.newBest&&S.speed.rank.length>1)msg="自己ベストを更新しました。";
+  else if(up>0)msg="1回目から "+up+" 字／分 速くなりました。";
+  else msg="時間が短くなっても、ここまで打てていれば十分です。";
+  const ng=GRADES[gi-1];
+  if(ng)msg+="次の "+ng[0]+" 級までは、あと "+(ng[1]-best)+" 字／分です。";
+  h+="<h2>速さの回の結果</h2>"+
+    '<div class="grade'+(gi<=1?" top":"")+'">'+g[0]+"</div>"+
+    '<div class="num">'+best+"<small>字／分（いちばん速かった回）</small></div>"+
+    '<p class="msg">'+msg+"</p>"+
+    '<div class="bars">'+SP.rounds.map((x,i)=>"<div>"+x.cpm+'<i style="height:'+Math.max(6,Math.round(x.cpm/mx*90))+'px"></i>'+(i+1)+"回目（"+LIMITS[i]+"秒）</div>").join("")+"</div>"+
+    '<div class="row c" style="margin-top:18px"><button class="go" data-a="speed">もう一度 <small>Enter</small></button><button class="btn" data-a="home">今日の練習にもどる</button><button class="btn" data-a="records">記録</button></div></section>';
+  $("#app").innerHTML=h;
+  music(gi<=2?2:gi<=4?1:0,gi<=1,SP.newBest);
+}
+
+/* --- 記録 --- */
+function renderRecords(){
+  const st=streak(),bs=bestStreak(),days=Object.keys(S.days).filter(k=>S.days[k].done).length;
+  let h='<section class="panel"><h2>記録</h2>'+
+    '<div class="stats">'+
+      '<div class="st"><small>連続</small><b>'+st+" 日</b></div>"+
+      '<div class="st"><small>いちばん長く続いた</small><b>'+bs+" 日</b></div>"+
+      '<div class="st"><small>練習した日</small><b>'+days+" 日</b></div>"+
+      '<div class="st"><small>覚えはじめた表現</small><b>'+learned()+" / "+ITEMS.length+"</b></div>"+
+      '<div class="st"><small>とっさに書ける表現</small><b>'+mastered()+"</b></div>"+
+      '<div class="st"><small>打った回数</small><b>'+S.total.rev+"</b></div>"+
+    "</div>";
+  /* ここ10週間 */
+  const cells=[],d0=new Date();d0.setHours(0,0,0,0);const start=new Date(d0);start.setDate(start.getDate()-69-((d0.getDay()+6)%7)+6);
+  const dd=new Date(d0);dd.setDate(dd.getDate()-((d0.getDay()+6)%7)-63);
+  for(let i=0;i<70;i++){const x=new Date(dd);x.setDate(dd.getDate()+i);const k=dkey(x);if(x>d0){cells.push("<i style=\"visibility:hidden\"></i>");continue;}
+    cells.push('<i class="'+(S.days[k]&&S.days[k].done?"on":"")+(k===dkey()?" today":"")+'" title="'+k+'"></i>');}
+  h+="<h3>ここ10週間</h3><p>色のついた日は、その日の分を終えた日です。1日休んでも連続は切れませんが、2日休むと切れます。</p>"+
+    '<div class="cal">'+cells.join("")+"</div>";
+  /* 場面ごと */
+  h+="<h3>場面ごとの進み具合</h3><div class=\"scn\">";
+  Object.keys(SCENES).forEach(k=>{
+    const ids=ITEMS.filter(r=>r[0][0]===k).map(r=>r[0]),l=ids.filter(id=>S.cards[id]).length,
+      m=ids.filter(id=>S.cards[id]&&S.cards[id].state===2&&S.cards[id].stability>=MASTER_DAYS).length;
+    h+="<span>"+esc(SCENES[k])+'</span><span class="meter"><i style="width:'+Math.round(l/ids.length*100)+'%"></i></span><span>'+l+" / "+ids.length+"（とっさに "+m+"）</span>";
+  });
+  h+="</div>";
+  h+="<h3>速さの回のランキング</h3>";
+  if(S.speed.rank.length)h+='<ol class="rank">'+S.speed.rank.map(r=>"<li>"+r.c+" 字／分　"+r.d+"（"+r.r.join(" → ")+"）</li>").join("")+"</ol>";
+  else h+="<p>まだ記録がありません。今日の分を終えると、速さの回に進めます。</p>";
+  h+="<h3>しくみ</h3>"+
+    "<p>表現ごとに、次に出す日をこのアプリが決めます。よく覚えているものほど間が長くなり、忘れかけたころにまた出てきます（FSRS という計算方法を使っています）。</p>"+
+    "<p>答えたあとのボタンは、自分の手応えで選んでください。色のついたボタンは、正誤とかかった時間から選んだおすすめです。</p>"+
+    "<p>「とっさに書ける表現」は、次に出るまでの間が "+MASTER_DAYS+" 日を超えたものの数です。</p>"+
+    "<p>速さの回の点は、1分あたりに正しく打てた文字数から、ミスの数を引いたものです。級の目安：" +GRADES.map(g=>g[0]+" "+g[1]).join("、")+"。</p>"+
+    "</section>";
+  $("#app").innerHTML=h;
+}
+
+/* --- 設定 --- */
+function renderSetup(){
+  const o=S.opt,ch=(k,v,t)=>'<button class="btn'+(o[k]===v?" on":"")+'" data-o="'+k+'" data-v="'+v+'">'+t+"</button>";
+  let h='<section class="panel"><h2>設定</h2>'+
+    '<div class="opt"><div class="t">1日の新しい表現</div><div class="row">'+[5,8,10,15].map(n=>ch("newPerDay",n,n+" 個")).join("")+"</div>"+
+      "<p>復習の数は、その日に出る予定の数で決まります。新しい表現を増やすと、数日後の復習も増えます。</p></div>"+
+    '<div class="opt"><div class="t">話し手</div><div class="row">'+ch("gender","m","男性")+ch("gender","f","女性")+"</div>"+
+      "<p>désolé／désolée のように、話し手で形が変わるところの見本を切り替えます。答え合わせでは、どちらで打っても正解にします。</p></div>"+
+    '<div class="opt"><div class="t">アクサン</div><div class="row">'+ch("accent","loose","区別しない")+ch("accent","strict","区別する")+"</div>"+
+      "<p>「区別する」にすると、アクサンだけの違いもまちがいとして扱います。速さの回では、é を e → ' のように2打で打つこともできます（è は e → `、ê は e → ^、ë は e → \"、ç は c → ,、œ は o → e）。</p></div>"+
+    '<div class="opt"><div class="t">打鍵音と音楽</div><div class="row">'+ch("se",true,"鳴らす")+ch("se",false,"鳴らさない")+"</div></div>"+
+    '<div class="opt"><div class="t">読み上げ</div><div class="row">'+ch("voice",true,"読み上げる")+ch("voice",false,"読み上げない")+"</div>"+
+      "<p>"+(canSpeak()?"この端末のフランス語の声で読み上げます。":"この端末にはフランス語の声が見つかりませんでした。")+"</p></div>"+
+    '<div class="opt"><div class="t">記録</div><div class="row"><button class="btn" data-a="export">書き出す</button><button class="btn" data-a="import">読み込む</button>'+
+      '<button class="btn" data-a="wipe">'+(WIPE?"本当に消す":"記録を消す")+"</button></div>"+
+      "<p>記録はこのブラウザの中にだけあります。別の端末に移すときや、念のための控えには「書き出す」を使ってください。</p>"+
+      '<input type="file" id="file" accept="application/json" class="hide"></div>'+
+    "</section>";
+  $("#app").innerHTML=h;
+}
+let WIPE=false;
+function doExport(){
+  const b=new Blob([JSON.stringify(S,null,1)],{type:"application/json"}),a=document.createElement("a");
+  a.href=URL.createObjectURL(b);a.download="franceed-"+dkey()+".json";document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);
+}
+function doImport(f){
+  const r=new FileReader();
+  r.onload=()=>{try{const j=JSON.parse(r.result);if(!j||!j.opt||!j.cards)throw 0;localStorage.setItem(KEY,JSON.stringify(j));load();buildQueue();cur=null;view="study";render();}
+    catch(e){alertBox("このファイルは読み込めませんでした。");}};
+  r.readAsText(f);
+}
+function alertBox(t){const p=document.createElement("p");p.className="err";p.textContent=t;$("#app").appendChild(p);}
+
+/* ---------- 操作 ---------- */
+document.addEventListener("click",e=>{
+  wake();
+  const k=e.target.closest("[data-k]");if(k){const i=$("#ans");if(i){const s=i.selectionStart,v=i.value;i.value=v.slice(0,s)+k.dataset.k+v.slice(i.selectionEnd);i.focus();i.selectionStart=i.selectionEnd=s+1;clack(false);}return;}
+  const r=e.target.closest("[data-r]");if(r&&cur&&cur.phase==="result"){doRate(+r.dataset.r);return;}
+  const o=e.target.closest("[data-o]");
+  if(o){let v=o.dataset.v;v=v==="true"?true:v==="false"?false:/^\d+$/.test(v)?+v:v;S.opt[o.dataset.o]=v;save();
+    if(o.dataset.o==="newPerDay"){buildQueue();cur=null;}render();return;}
+  const b=e.target.closest("[data-a]");
+  if(!b){if(view==="speed")focusSink();return;}
+  const a=b.dataset.a;
+  if(a==="home"){if(SP&&SP.state==="run")return;SP=null;clearInterval(timer);view=Q.length?"study":"done";render();}
+  else if(a==="records"||a==="setup"){WIPE=false;view=a;render();}
+  else if(a==="hideit"){cur.phase="type";render();}
+  else if(a==="say"){speak(shown(BY[cur.id]),true);}
+  else if(a==="sayans"){speak(cur.res.a,true);}
+  else if(a==="check"){checkAnswer(false);}
+  else if(a==="giveup"){checkAnswer(true);}
+  else if(a==="mine"){
+    const it=BY[cur.id],v=cur.input.trim();(S.myAlt[it.id]=S.myAlt[it.id]||[]).push(v);save();
+    cur.res={v:"ok",a:v};cur.sug=3;render();
+  }
+  else if(a==="more"){S.days[dkey()].nw=Math.max(0,S.days[dkey()].nw-5);buildQueue();view="study";cur=null;render();}
+  else if(a==="speed"){startSpeed();}
+  else if(a==="nextround"){SP.round++;newRound();render();}
+  else if(a==="quit"){clearInterval(timer);SP=null;view=Q.length?"study":"done";render();}
+  else if(a==="export"){doExport();}
+  else if(a==="import"){const f=$("#file");f.onchange=()=>{if(f.files[0])doImport(f.files[0]);};f.click();}
+  else if(a==="wipe"){if(!WIPE){WIPE=true;render();return;}localStorage.removeItem(KEY);load();WIPE=false;sess={n:0,total:0,ok:0,seen:[]};buildQueue();cur=null;view="study";render();}
+});
+document.addEventListener("submit",e=>{e.preventDefault();});
+document.addEventListener("keydown",e=>{
+  wake();
+  if(e.isComposing)return;
+  if(view==="speed"){
+    if(e.key==="Escape"){e.preventDefault();clearInterval(timer);SP=null;view=Q.length?"study":"done";render();return;}
+    if(SP&&(SP.state==="between"||SP.state==="result")){if(e.key==="Enter"){e.preventDefault();if(SP.state==="between"){SP.round++;newRound();render();}else startSpeed();}return;}
+    if(e.key==="Tab"){e.preventDefault();spHint();return;}
+    if(e.key==="Backspace"){e.preventDefault();if(SP&&SP.pend){SP.pend=null;paintTyp();}return;}
+    return;
+  }
+  if(view==="study"&&cur){
+    if(cur.phase==="show"&&e.key==="Enter"){e.preventDefault();cur.phase="type";render();return;}
+    if(cur.phase==="type"){
+      if(e.key==="Enter"&&e.target.id==="ans"){e.preventDefault();checkAnswer(false);return;}
+      if(e.target.id==="ans"&&e.key.length===1)clack(e.key===" ");
+      return;
+    }
+    if(cur.phase==="result"){
+      if(e.key==="Enter"){e.preventDefault();doRate(cur.sug);return;}
+      if(/^[1-4]$/.test(e.key)){e.preventDefault();doRate(+e.key);return;}
+    }
+  }
+  if(view==="done"&&e.key==="Enter"&&speedPool().length){e.preventDefault();startSpeed();return;}
+  if(e.key==="Escape"&&(view==="records"||view==="setup")){view=Q.length?"study":"done";render();}
+});
+/* 速さの回：見えない入力欄で文字を受け取る（日本語入力の確定やスマホのキーボードにも対応するため） */
+document.addEventListener("input",e=>{
+  if(e.target.id!=="sink")return;
+  if(e.isComposing)return;
+  const v=e.target.value;e.target.value="";
+  for(const ch of v)spKey(ch);
+});
+document.addEventListener("compositionend",e=>{
+  if(e.target.id!=="sink")return;
+  const v=e.target.value;e.target.value="";for(const ch of v)spKey(ch);
+});
+
+/* ---------- 始める ---------- */
+window.addEventListener("DOMContentLoaded",async()=>{
+  load();
+  document.querySelector(".mast h1").addEventListener("click",()=>{if(SP&&SP.state==="run")return;SP=null;view=Q.length?"study":"done";render();});
+  try{SCH=await FSRS.DefaultScheduler({enableFuzz:true});}
+  catch(e){$("#app").innerHTML='<p class="err">復習の計算のしくみ（fsrs.js）を読み込めませんでした。ページを読み込み直してください。</p>';return;}
+  buildQueue();
+  view=Q.length?"study":(today().done?"done":"study");
+  render();
+});
