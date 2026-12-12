@@ -134,13 +134,29 @@ const BY={};ITEMS.forEach(r=>BY[r[0]]={id:r[0],fn:r[1],ja:r[2],fr:r[3],alt:r[4],
 /* {男|女} を話し手の性に合わせる */
 function gx(s,g){return s.replace(/\{([^|}]*)\|([^}]*)\}/g,(m,a,b)=>(g||S.opt.gender)==="f"?b:a);}
 function shown(it){return gx(it.fr);}
+/* 段階6の型には、同じ骨組みを別の内容で使った2つ目の例がある（data6.js の FRAMES）。
+   復習のたびに2つの例を交互に出し、1つの文の丸暗記ではなく、骨組みとして使えるようにする */
+function frameOf(id){return typeof FRAMES!=="undefined"?FRAMES[id]||null:null;}
+function inst(id,vi){
+  const it=BY[id],f=frameOf(id);
+  if(!vi||!f||!f.ex)return it;
+  return Object.assign({},it,{ja:f.ex[0],fr:f.ex[1],alt:f.ex[2]||[],vi,key:id+"#"+vi});
+}
+function pickVi(id){const f=frameOf(id),c=S.cards[id];return f&&f.ex&&c?(c.reps||0)%2:0;}
+function frameHtml(id,vi,full){
+  const f=frameOf(id);if(!f||!f.k)return "";
+  let h='<div class="frame"><span class="fk">型</span><span class="fr" lang="fr">'+esc(gx(f.k))+"</span></div>";
+  if(full&&f.ex){const o=inst(id,vi?0:1);
+    h+='<div class="frame-ex"><div class="lbl">同じ型の、もう一つの例</div><div class="fx-ja">'+esc(o.ja)+'</div><div class="fx-fr fr" lang="fr">'+esc(shown(o))+"</div></div>";}
+  return h;
+}
 function answers(it){
   const out=[],add=s=>{["m","f"].forEach(g=>{const v=gx(s,g);if(out.indexOf(v)<0)out.push(v);});};
-  add(it.fr);it.alt.forEach(add);(S.myAlt[it.id]||[]).forEach(add);
+  add(it.fr);it.alt.forEach(add);(S.myAlt[it.key||it.id]||[]).forEach(add);
   /* 話し手の性に合う形を先に */
   const me=gx(it.fr);return [me].concat(out.filter(x=>x!==me));
 }
-/* 難しさの段階（1〜5。data.js の LEVELS） */
+/* 難しさの段階（1〜6。data.js と data6.js の LEVELS） */
 function lv(id){return LEVELS[id]||2;}
 /* 新しく出す順：設定の「始める段階」から上へ、その次に下の段階。
    同じ段階の中では、場面が続かないように場面ごとに1つずつ順に並べる */
@@ -149,7 +165,7 @@ function newOrder(){
   ITEMS.forEach(r=>{(g[lv(r[0])]=g[lv(r[0])]||[]).push(r[0]);});
   const rr=ids=>{const by={};ids.forEach(id=>(by[id[0]]=by[id[0]]||[]).push(id));
     const ks=Object.keys(by),out=[];for(let i=0;out.length<ids.length;i++)ks.forEach(k=>{if(by[k][i])out.push(by[k][i]);});return out;};
-  const ls=[1,2,3,4,5].filter(x=>x>=st).concat([1,2,3,4,5].filter(x=>x<st).reverse());
+  const all=[1,2,3,4,5,6],ls=all.filter(x=>x>=st).concat(all.filter(x=>x<st).reverse());
   return [].concat.apply([],ls.map(x=>rr(g[x]||[])));
 }
 
@@ -349,16 +365,16 @@ function progBar(){
 function nextCard(){
   if(PENDING){PENDING=false;buildQueue();}
   if(!Q.length){finishDay();return;}
-  const q=Q[0];cur={id:q.id,kind:q.kind,phase:q.kind==="new"?"show":"type",t0:0,input:"",res:null,sug:3};
+  const q=Q[0];cur={id:q.id,kind:q.kind,vi:q.vi!=null?q.vi:(q.kind==="new"?0:pickVi(q.id)),phase:q.kind==="new"?"show":"type",t0:0,input:"",res:null,sug:3};
   render();
 }
 function renderStudy(){
   if(!cur){nextCard();return;}
-  const it=BY[cur.id],head='<div class="scene"><span class="tag">'+esc(it.sc)+"</span>"+(cur.kind==="new"?'<span class="nw">新しい表現</span>':cur.kind==="again"?"<span>もう一度</span>":"<span>復習</span>")+"</div>";
+  const it=inst(cur.id,cur.vi),head='<div class="scene"><span class="tag">'+esc(it.sc)+"</span>"+(cur.kind==="new"?'<span class="nw">新しい表現</span>':cur.kind==="again"?"<span>もう一度</span>":"<span>復習</span>")+"</div>";
   let h=liveBar()+(S.tests.length?"":'<div class="hint-card"><span>実力テスト（24問、5分ほど）を受けると、ちょうどいい難しさの表現から始められます。</span><button class="btn" data-a="test">テストを受ける</button></div>')+progBar()+'<section class="stage">'+head+'<div class="ja">'+esc(it.ja)+"</div>";
   if(cur.phase==="show"){
     h+='<div class="model fr" lang="fr">'+esc(shown(it))+"</div>"+
-      '<p class="note">一度声に出して読んでから、隠して打ってみましょう。</p>'+
+      frameHtml(cur.id,cur.vi,false)+'<p class="note">一度声に出して読んでから、隠して打ってみましょう。</p>'+
       '<div class="acts">'+(canSpeak()?'<button class="spk" data-a="say">もう一度聞く</button>':"")+'<span class="sp"></span><button class="go" data-a="hideit">隠して打つ <small>Enter</small></button></div>';
   }else if(cur.phase==="type"){
     h+='<form class="ans" id="ansf" autocomplete="off"><input id="ans" lang="fr" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="フランス語で"></form>'+
@@ -372,6 +388,7 @@ function renderStudy(){
     h+='<div class="lbl">見本</div><div class="model s fr" lang="fr">'+(r.v==="ok"?esc(r.a):d.model)+"</div>";
     const others=answers(it).filter(a=>a!==r.a);
     if(others.length)h+='<details class="alts"><summary>ほかの言い方（'+others.length+"）</summary><ul>"+others.map(a=>'<li lang="fr">'+esc(a)+"</li>").join("")+"</ul></details>";
+    h+=frameHtml(cur.id,cur.vi,true);
     h+='<div class="acts">'+(canSpeak()?'<button class="spk" data-a="sayans">読み上げを聞く</button>':"")+'<span class="sp"></span>'+
       (r.v!=="ok"&&cur.input.trim()?'<button class="btn" data-a="mine">自分の答えでも合っている</button>':"")+"</div>";
     const R=[[1,"もう一度","すぐまた出す"],[2,"難しかった","少し早めに"],[3,"できた","ふつうの間隔"],[4,"簡単","間隔を長く"]];
@@ -384,7 +401,7 @@ function renderStudy(){
   if(cur.phase==="show"&&!cur.spoken){cur.spoken=true;speak(shown(it));}
 }
 function checkAnswer(give){
-  const it=BY[cur.id];cur.t1=performance.now();
+  const it=inst(cur.id,cur.vi);cur.t1=performance.now();
   if(!give)cur.input=$("#ans").value;else cur.input="";
   if(give){cur.res={v:"ng",a:answers(it)[0]};}
   else cur.res=judge(cur.input,it);
@@ -415,7 +432,7 @@ function doRate(g){
   if(sess.seen.indexOf(id)<0)sess.seen.push(id);
   Q.shift();
   /* まだ覚えきれていないもの（数分後にまた出す予定のもの）は、今日のうちにもう一度出す */
-  if(new Date(c.dueAt).getTime()<=Date.now()+20*60*1000)Q.splice(Math.min(Q.length,3),0,{id,kind:"again"});
+  if(new Date(c.dueAt).getTime()<=Date.now()+20*60*1000)Q.splice(Math.min(Q.length,3),0,{id,kind:"again",vi:cur.vi});
   save();cur=null;nextCard();
 }
 function finishDay(){
@@ -440,7 +457,10 @@ function renderDone(){
       (speedPool().length?'<button class="go" data-a="speed">速さの回へ <small>Enter</small></button>':"")+
       (learned()<ITEMS.length?'<button class="btn" data-a="more">新しい表現をあと5つ</button>':"")+
       '<button class="btn" data-a="test">実力テスト</button>'+
-    "</div></section>";
+    "</div>"+
+    '<p class="msg">覚えた型は、使ってはじめて身につきます。AI との作文や会話の練習に、今日の型をまとめて持っていけます。</p>'+
+    '<div class="row c" style="margin-top:10px"><button class="btn" data-a="aicopy">AI との練習用にコピー</button><span id="aicopied" class="note"></span></div>'+
+    "</section>";
   $("#app").innerHTML=h;
   if(DONE.first){DONE.first=false;music(1,false,false);}
 }
@@ -653,7 +673,8 @@ function finishTest(){
   const prev=S.tests.length?S.tests[S.tests.length-1]:null;
   const rec={d:dkey(),score:testScore(log),level,acc,
     right:log.filter(x=>x.right).length,avg:Math.round(log.reduce((a,x)=>a+x.ms,0)/log.length/100)/10,known};
-  S.tests.push(rec);S.opt.level=level;save();
+  /* 実力テストは段階1〜5で測る。段階6を選んでいる人は、テストの結果が5なら6のままにする */
+  S.tests.push(rec);S.opt.level=S.opt.level===6&&level>=5?6:level;save();
   TS.phase="done";TS.rec=rec;TS.prev=prev;
   Q=[];cur=null;buildQueue();
   render();
@@ -759,6 +780,18 @@ function renderRecords(){
     cells.push('<i class="'+(S.days[k]&&S.days[k].done?"on":"")+(k===dkey()?" today":"")+'" title="'+k+'"></i>');}
   h+="<h3>ここ10週間</h3><p>色のついた日は、その日の分を終えた日です。1日休んでも連続は切れませんが、2日休むと切れます。</p>"+
     '<div class="cal">'+cells.join("")+"</div>";
+  /* 段階6：使う場面ごとに、とっさに出る型がいくつになったか */
+  if(typeof CANDO!=="undefined"){
+    h+="<h3>仕事の場面ごとの仕上がり</h3><p>次に出るまでの間が "+MASTER_DAYS+" 日を超えた型を「とっさに出る」と数えます。</p><div class=\"cando\">";
+    Object.keys(CANDO).forEach(k=>{
+      const ids=ITEMS.filter(r=>r[0][0]===k).map(r=>r[0]);if(!ids.length)return;
+      const m=ids.filter(id=>S.cards[id]&&S.cards[id].state===2&&S.cards[id].stability>=MASTER_DAYS).length,
+        l=ids.filter(id=>S.cards[id]).length,full=m===ids.length;
+      h+='<div class="cd'+(full?" full":"")+'"><div class="cd-h"><b>'+esc(SCENES[k])+"</b><span>とっさに "+m+" / "+ids.length+"（覚えはじめ "+l+"）</span></div>"+
+        '<div class="meter"><i style="width:'+Math.round(m/ids.length*100)+'%"></i></div><p>'+esc(CANDO[k])+"</p></div>";
+    });
+    h+="</div>";
+  }
   /* 場面ごと */
   h+="<h3>場面ごとの進み具合</h3><div class=\"scn\">";
   Object.keys(SCENES).forEach(k=>{
@@ -788,8 +821,8 @@ function renderSetup(){
   let h='<section class="panel"><h2>設定</h2>'+
     '<div class="opt"><div class="t">1日の新しい表現</div><div class="row">'+[5,8,10,15].map(n=>ch("newPerDay",n,n+" 個")).join("")+"</div>"+
       "<p>復習の数は、その日に出る予定の数で決まります。新しい表現を増やすと、数日後の復習も増えます。</p></div>"+
-    '<div class="opt"><div class="t">始める段階</div><div class="row">'+[1,2,3,4,5].map(n=>ch("level",n,"段階 "+n)).join("")+"</div>"+
-      "<p>新しい表現をどの段階から出すかを決めます。段階 1〜3 は日常の決まり文句、段階 4〜5 は意見、改まった手紙、交渉、文章の組み立てに使う型です。実力テストを受けると自動で変わります。</p></div>"+
+    '<div class="opt"><div class="t">始める段階</div><div class="row">'+[1,2,3,4,5,6].map(n=>ch("level",n,"段階 "+n)).join("")+"</div>"+
+      "<p>新しい表現をどの段階から出すかを決めます。段階 1〜3 は日常の決まり文句、段階 4〜5 は意見、改まった手紙、交渉、文章の組み立てに使う型です。段階 6 は、研究と大学の仕事（論文、学会、講義、招聘、同僚との相談、懇親会）で使う型です。実力テストを受けると自動で変わります。</p></div>"+
     '<div class="opt"><div class="t">話し手</div><div class="row">'+ch("gender","m","男性")+ch("gender","f","女性")+"</div>"+
       "<p>désolé／désolée のように、話し手で形が変わるところの見本を切り替えます。答え合わせでは、どちらで打っても正解にします。</p></div>"+
     '<div class="opt"><div class="t">アクサン</div><div class="row">'+ch("accent","loose","区別しない")+ch("accent","strict","区別する")+"</div>"+
@@ -840,6 +873,29 @@ function doImport(f){
     catch(e){alertBox("このファイルは読み込めませんでした。");}};
   r.readAsText(f);
 }
+/* 今日答えた型（段階6を先に、最大12件）を、AI に練習相手を頼む文といっしょにまとめる */
+function aiPrompt(){
+  const td=dkey(),ids=Object.keys(S.cards).filter(id=>BY[id]&&S.cards[id].lastReviewAt&&dkey(new Date(S.cards[id].lastReviewAt))===td)
+    .sort((a,b)=>(lv(b)===6)-(lv(a)===6)||new Date(S.cards[b].lastReviewAt)-new Date(S.cards[a].lastReviewAt)).slice(0,12);
+  if(!ids.length)return "";
+  const sc=[...new Set(ids.map(id=>SCENES[id[0]]))];
+  const lines=ids.map(id=>{const it=BY[id],f=frameOf(id);
+    return "- （"+SCENES[id[0]]+"）"+it.ja+" → "+shown(it)+(f&&f.k?"　［型：" +gx(f.k)+"］":"");});
+  return "フランス語の練習相手をお願いします。私はフランス文学の研究者で、論文の執筆、国際会議、海外の大学での講義、フランス人研究者の招聘、同僚との相談、懇親会でフランス語を使います。目標は、こうした場で何の支障もなくやりとりできる C2 の力です。\n\n"+
+    "今日、次の型を練習しました。\n"+lines.join("\n")+"\n\n"+
+    "進め方：\n"+
+    "1. 次の場面のどれかを選び、フランス語でロールプレイを始めてください："+sc.join("、")+"。あなたは相手役（フランス人の同僚、学会の司会者や質問者、招いた研究者、学生など）を演じ、私が上の型を自然に使わざるをえない状況を作ってください。\n"+
+    "2. 相手には vous を使う前提でお願いします。\n"+
+    "3. 私の発言ごとに、まずフランス語の誤りや不自然なところを短く直し、より自然な言い方があれば示してから、会話を続けてください。\n"+
+    "4. 10往復ほどしたら、上の型のうち私が使えたもの、使えなかったもの、次に気をつけることをまとめてください。";
+}
+async function aiCopy(){
+  const t=aiPrompt(),el=$("#aicopied");
+  if(!t){if(el)el.textContent="今日はまだ答えた型がありません。";return;}
+  try{await navigator.clipboard.writeText(t);}
+  catch(e){const a=document.createElement("textarea");a.value=t;document.body.appendChild(a);a.select();document.execCommand("copy");a.remove();}
+  if(el)el.textContent="コピーしました。AI のチャットに貼ってください。";
+}
 function alertBox(t){const p=document.createElement("p");p.className="err";p.textContent=t;$("#app").appendChild(p);}
 
 /* ---------- 操作 ---------- */
@@ -856,12 +912,12 @@ document.addEventListener("click",e=>{
   if(a==="home"){if(SP&&SP.state==="run")return;SP=null;TS=null;clearInterval(timer);view=Q.length?"study":(today().done?"done":"study");render();}
   else if(a==="records"||a==="setup"){WIPE=false;view=a;render();}
   else if(a==="hideit"){cur.phase="type";render();}
-  else if(a==="say"){speak(shown(BY[cur.id]),true);}
+  else if(a==="say"){speak(shown(inst(cur.id,cur.vi)),true);}
   else if(a==="sayans"){speak(cur.res.a,true);}
   else if(a==="check"){checkAnswer(false);}
   else if(a==="giveup"){checkAnswer(true);}
   else if(a==="mine"){
-    const it=BY[cur.id],v=cur.input.trim();(S.myAlt[it.id]=S.myAlt[it.id]||[]).push(v);save();
+    const it=inst(cur.id,cur.vi),v=cur.input.trim(),k=it.key||it.id;(S.myAlt[k]=S.myAlt[k]||[]).push(v);save();
     cur.res={v:"ok",a:v};cur.sug=3;render();
   }
   else if(a==="more"){S.days[dkey()].nw=Math.max(0,S.days[dkey()].nw-5);buildQueue();view="study";cur=null;render();}
@@ -873,6 +929,7 @@ document.addEventListener("click",e=>{
   else if(a==="tquit"){TS=null;view=Q.length?"study":"done";render();}
   else if(a==="nextround"){SP.round++;newRound();render();}
   else if(a==="quit"){clearInterval(timer);SP=null;view=Q.length?"study":"done";render();}
+  else if(a==="aicopy"){aiCopy();}
   else if(a==="export"){doExport();}
   else if(a==="import"){const f=$("#file");f.onchange=()=>{if(f.files[0])doImport(f.files[0]);};f.click();}
   else if(a==="syncnow"){Sync.now();}

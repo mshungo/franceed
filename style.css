@@ -192,3 +192,20 @@ svg.chart .br{fill:var(--accent);}
 .login input:focus{border-color:var(--accent);background:var(--sheet);}
 .login .row{margin-top:12px;}
 .panel p.bad{color:var(--bad);}
+
+/* ---- 0.4：段階6の型・仕事の場面ごとの仕上がり ---- */
+.frame{display:flex;align-items:baseline;gap:10px;margin-top:14px;padding:8px 14px;border-left:3px solid var(--accent);background:var(--tint);border-radius:0 var(--r-s) var(--r-s) 0;}
+.frame .fk{flex:none;font-size:12px;font-weight:700;color:var(--accent);}
+.frame .fr{font-size:17px;line-height:1.5;}
+.frame-ex{margin-top:6px;padding:0 14px 0 17px;}
+.frame-ex .lbl{margin-top:6px;}
+.fx-ja{font-size:13.5px;color:var(--soft);}
+.fx-fr{font-size:17px;line-height:1.5;}
+.cando{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px;}
+.cd{padding:10px 14px;background:var(--tint);border:1px solid var(--rule);border-radius:var(--r-s);}
+.cd.full{border-color:var(--accent);background:var(--accent-wash);}
+.cd-h{display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap;font-size:13.5px;}
+.cd-h span{font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums;}
+.cd .meter{height:7px;margin-top:6px;border-radius:999px;background:var(--rule);overflow:hidden;}
+.cd .meter i{display:block;height:100%;background:var(--accent);}
+.panel .cd p{margin:6px 0 0;font-size:12.5px;line-height:1.6;}
