@@ -16,7 +16,7 @@ const ACCENTS=["é","è","ê","à","â","ç","ù","û","î","ï","ô","ë","œ"]
 let S;
 function blank(){
   return {opt:{newPerDay:8,gender:"m",accent:"loose",se:true,voice:true,level:1,goalMin:60},
-    cards:{},myAlt:{},days:{},speed:{best:0,rank:[]},total:{rev:0,ok:0},tests:[],study:[],run:null};
+    cards:{},myAlt:{},days:{},speed:{best:0,rank:[]},total:{rev:0,ok:0},tests:[],study:[],run:null,extra:[],reading:[]};
 }
 function load(){
   try{const j=JSON.parse(localStorage.getItem(KEY));if(j&&j.opt){const b=blank();S=Object.assign(b,j);S.opt=Object.assign(blank().opt,j.opt);return;}}catch(e){}
@@ -69,7 +69,10 @@ function tickTimer(){
   $("#tm-fill").style.width=Math.min(100,day/goal*100)+"%";
   $("#timer").classList.toggle("met",day>=goal);
 }
-setInterval(()=>{if(S&&S.run)tickTimer();},1000);
+setInterval(()=>{
+  if(S&&S.run)tickTimer();
+  if(view==="reading"&&RD&&RD.phase==="read"){const el=$("#rd-time");if(el)el.textContent=hms(Date.now()-RD.t0);}
+},1000);
 
 /* ---------- 端末をまたいだ記録 ----------
    2つの記録（この端末とクラウド）を、どちらの進み具合も失わないように合わせる。
@@ -125,6 +128,9 @@ function mergeState(a,b){
   const st={};[...(a.study||[]),...(b.study||[])].forEach(x=>{if(!st[x.s]||x.e>st[x.s].e)st[x.s]={s:x.s,e:x.e};});
   m.study=Object.keys(st).map(Number).sort((x,y)=>x-y).map(k=>st[k]);
   m.run=nw.run||null;
+  /* 読解：解いた記録は両方を残す。復習に加えた言い回しも両方 */
+  m.reading=uniqSorted([...(a.reading||[]),...(b.reading||[])],(x,y)=>(x.at||0)-(y.at||0));
+  m.extra=[...new Set([...(a.extra||[]),...(b.extra||[])])].sort();
   if(m.run&&st[m.run.s])m.run=null;
   return m;
 }
@@ -211,11 +217,13 @@ function lv(id){return LEVELS[id]||2;}
    同じ段階の中では、場面が続かないように場面ごとに1つずつ順に並べる */
 function newOrder(){
   const st=S.opt.level||1,g={};
-  ITEMS.forEach(r=>{(g[lv(r[0])]=g[lv(r[0])]||[]).push(r[0]);});
+  ITEMS.forEach(r=>{if(r[0][0]==="k")return;(g[lv(r[0])]=g[lv(r[0])]||[]).push(r[0]);});
   const rr=ids=>{const by={};ids.forEach(id=>(by[id[0]]=by[id[0]]||[]).push(id));
     const ks=Object.keys(by),out=[];for(let i=0;out.length<ids.length;i++)ks.forEach(k=>{if(by[k][i])out.push(by[k][i]);});return out;};
   const all=[1,2,3,4,5,6],ls=all.filter(x=>x>=st).concat(all.filter(x=>x<st).reverse());
-  return [].concat.apply([],ls.map(x=>rr(g[x]||[])));
+  /* 読解の画面で「復習に加える」を押した言い回しは、加えた順にいちばん先に出す */
+  const extra=(S.extra||[]).filter(id=>BY[id]);
+  return extra.concat([].concat.apply([],ls.map(x=>rr(g[x]||[]))));
 }
 
 /* ---------- 答え合わせ ---------- */
@@ -392,13 +400,14 @@ function render(){
   else if(view==="records")renderRecords();
   else if(view==="setup")renderSetup();
   else if(view==="test")renderTest();
+  else if(view==="reading")renderReading();
 }
 function menu(){
   const m=$("#menu");
   if(view==="test"&&TS&&TS.phase!=="done"){m.innerHTML='<button class="btn" data-a="tquit">やめる <small>Esc</small></button>';return;}
   if(view==="speed"&&SP&&SP.state==="run"){m.innerHTML='<button class="btn" data-a="quit">やめる <small>Esc</small></button>';return;}
   const b=(a,t)=>'<button class="btn'+(view===a?" on":"")+'" data-a="'+a+'">'+t+"</button>";
-  m.innerHTML=(view==="study"||view==="done"?"":b("home","今日の練習"))+b("records","記録")+b("setup","設定");
+  m.innerHTML=(view==="study"||view==="done"?"":b("home","今日の練習"))+(typeof READS!=="undefined"?b("reading","読解"):"")+b("records","記録")+b("setup","設定");
 }
 function liveBar(){
   const st=streak();
@@ -797,6 +806,120 @@ function barChart(vals,max,unit,goal){
 function md(k){return k.slice(5).replace("-","/");}
 
 /* --- 記録 --- */
+/* ---------- 読解 ----------
+   本文（reading.js の READS）を読んで四択に答え、答えの根拠になる文を本文から選ぶ。
+   答え合わせでは根拠の文に色を付け、日本語の解説を出す。本文の言い回しは「復習に加える」で毎日の練習に入る。 */
+let RD=null;
+function rdText(id){return READS.find(r=>r.id===id);}
+function rdWords(r){return r.paras.map(p=>p.join(" ")).join(" ").split(/\s+/).filter(Boolean).length;}
+function rdSent(r,k){const [p,i]=k.split("-").map(Number);return (r.paras[p]||[])[i]||"";}
+function rdLast(id){const a=(S.reading||[]).filter(x=>x.id===id);return a[a.length-1]||null;}
+function phrId(rid,i){return "k"+rid.slice(1)+String(i+1).padStart(2,"0");}
+function hlKey(s,key){
+  /* 文頭では大文字になるので、大文字と小文字を区別せずに探す */
+  const i=key?s.toLowerCase().indexOf(key.toLowerCase()):-1;
+  return i<0?esc(s):esc(s.slice(0,i))+'<mark class="key">'+esc(key)+"</mark>"+esc(s.slice(i+key.length));
+}
+function rdOpen(id){RD={id,phase:"read",t0:Date.now(),ans:{},pick:null};view="reading";render();window.scrollTo(0,0);}
+function renderReading(){
+  if(!RD||RD.phase==="list"){renderReadingList();return;}
+  const r=rdText(RD.id),res=RD.phase==="result";
+  let h='<section class="panel rd"><div class="rd-head"><button class="spk" data-a="rdlist">読解の一覧へ</button>'+
+    '<span class="rd-meta">'+esc(r.theme)+"・"+r.level+"・"+rdWords(r)+" 語</span>"+
+    (res?'<span class="rd-meta">かかった時間 '+hms(RD.ms)+"</span>":'<span class="rd-clock">経過 <b id="rd-time">'+hms(Date.now()-RD.t0)+"</b></span>")+"</div>"+
+    '<h2 class="rd-title fr" lang="fr">'+esc(r.title)+'</h2><p class="rd-ja">'+esc(r.ja_title)+"</p>"+
+    '<div id="rd-bar"></div><div class="rd-text fr" id="rd-text" lang="fr"></div>'+
+    (res?rdScore(r):"")+
+    '<h3>問題</h3><div id="rd-qs">'+r.qs.map((q,qi)=>'<div class="rq" id="rq'+qi+'"></div>').join("")+"</div>";
+  if(!res)h+='<p class="note">四択に答え、「根拠を本文から選ぶ」を押してから、答えの決め手になる文を本文でクリックしてください。根拠は選ばなくても答え合わせできます。</p>'+
+    '<div class="acts"><span class="sp"></span><button class="go" data-a="rdsubmit" id="rd-submit">答え合わせ</button></div>';
+  else h+=rdPhrases(r)+'<div class="acts"><button class="btn" data-a="rdlist">読解の一覧へ</button><span class="sp"></span><button class="btn" data-a="rdretry">もう一度解く</button></div>';
+  h+="</section>";
+  $("#app").innerHTML=h;
+  paintRd();
+}
+/* 本文・問題・ボタンの状態だけを書き換える（ページの位置を動かさないため） */
+function paintRd(){
+  const r=rdText(RD.id),res=RD.phase==="result",pickedBy={};
+  Object.keys(RD.ans).forEach(qi=>{const e=RD.ans[qi].ev;if(e)(pickedBy[e]=pickedBy[e]||[]).push(+qi+1);});
+  const evAll={};if(res)r.qs.forEach((q,qi)=>q.ev.forEach(k=>(evAll[k]=evAll[k]||[]).push(qi+1)));
+  const keys=res?r.phr.map(p=>p.key):[];
+  $("#rd-text").className="rd-text fr"+(RD.pick!=null?" picking":"");
+  $("#rd-text").innerHTML=r.paras.map((p,pi)=>"<p>"+p.map((s,si)=>{
+    const k=pi+"-"+si;let cls="sn",tag="";
+    if(res){
+      if(evAll[k]){cls+=" ev-ok";tag="問"+evAll[k].join("・");}
+      else if(pickedBy[k])cls+=" ev-ng";
+    }else if(pickedBy[k]){cls+=" picked";tag="問"+pickedBy[k].join("・");}
+    let body=esc(s);if(res)keys.forEach(key=>{if(key&&s.toLowerCase().includes(key.toLowerCase()))body=hlKey(s,key);});
+    return '<span class="'+cls+'" data-sn="'+k+'">'+(tag?'<small class="sn-tag">'+tag+"</small>":"")+body+"</span>";
+  }).join(" ")+"</p>").join("");
+  $("#rd-bar").innerHTML=RD.pick!=null?'<div class="pickbar">問'+(RD.pick+1)+' の根拠になる文を、本文でクリックしてください。<button class="spk" data-a="rdpickoff">やめる</button></div>':"";
+  r.qs.forEach((q,qi)=>{$("#rq"+qi).innerHTML=rdQ(r,qi);});
+  const sb=$("#rd-submit");if(sb)sb.disabled=!r.qs.every((q,qi)=>RD.ans[qi]&&RD.ans[qi].c!=null);
+}
+function rdQ(r,qi){
+  const q=r.qs[qi],a=RD.ans[qi]||{},res=RD.phase==="result";
+  let h='<div class="rq-q"><b>問'+(qi+1)+'</b><span class="fr" lang="fr">'+esc(q.q)+'</span></div><div class="rq-c">'+
+    q.c.map((c,ci)=>{let cls="rc";if(a.c===ci)cls+=" on";if(res){if(ci===q.a)cls+=" right";else if(a.c===ci)cls+=" wrong";}
+      return '<button class="'+cls+'" data-a="rdchoice" data-q="'+qi+'" data-c="'+ci+'"'+(res?" disabled":"")+'><span class="rl">'+"ABCD"[ci]+'</span><span class="fr" lang="fr">'+esc(c)+"</span></button>";}).join("")+"</div>";
+  const quote=a.ev?rdSent(r,a.ev):"",qt=quote.length>110?quote.slice(0,108)+"…":quote;
+  if(!res){
+    h+='<div class="rq-ev"><button class="btn'+(RD.pick===qi?" on":"")+'" data-a="rdpick" data-q="'+qi+'">'+(RD.pick===qi?"本文の文をクリック…":a.ev?"根拠を選び直す":"根拠を本文から選ぶ")+"</button>"+
+      (a.ev?'<span class="rq-quote fr" lang="fr">'+esc(qt)+"</span>":"")+"</div>";
+  }else{
+    const okc=a.c===q.a,oke=!!a.ev&&q.ev.indexOf(a.ev)>=0;
+    h+='<div class="rq-res"><span class="'+(okc?"ok":"ng")+'">'+(okc?"正解":"不正解（正解は "+"ABCD"[q.a]+"）")+"</span>"+
+      '<span class="'+(oke?"ok":"ng")+'">根拠：'+(oke?"合っています":a.ev?"ずれています":"選んでいません")+"</span>"+
+      '<button class="spk" data-a="rdshow" data-q="'+qi+'">本文で根拠を見る</button></div>'+
+      (a.ev&&!oke?'<div class="rq-quote fr" lang="fr">選んだ文：'+esc(qt)+"</div>":"")+
+      '<p class="rq-ex">'+exLinks(r,q.ex)+"</p>";
+  }
+  return h;
+}
+/* 解説の中の「3-1」（段落-文、0 から数える）を、本文のその文へ飛ぶ印に変える。印は 1 から数えた「¶4・2」 */
+function exLinks(r,ex){
+  return esc(ex).replace(/(^|[^\d])(\d)-(\d{1,2})(?!\d)/g,(m,pre,p,i)=>(r.paras[+p]&&r.paras[+p][+i])?
+    pre+'<button class="exref" data-a="rdjump" data-k="'+p+"-"+i+'">¶'+(+p+1)+"・"+(+i+1)+"</button>":m);
+}
+function rdScore(r){
+  const x=RD.rec;
+  return '<div class="stats"><div class="st"><small>四択</small><b>'+x.ok+" / "+x.n+'</b></div><div class="st"><small>根拠</small><b>'+x.ev+" / "+x.n+
+    '</b></div><div class="st"><small>かかった時間</small><b class="tm">'+minsB(x.ms)+'</b></div><div class="st"><small>1分あたり</small><b>'+Math.round(rdWords(r)/Math.max(1,x.ms/60000))+"<small> 語</small></b></div></div>"+
+    '<p class="note">本文の緑の文が根拠、赤い文はずれた根拠です。下線は、下の「本文で使われている言い回し」です。</p>';
+}
+function rdPhrases(r){
+  return "<h3>本文で使われている言い回し</h3><p class=\"note\">「復習に加える」を押すと、毎日の練習の「新しい表現」としていちばん先に出てきます（1日の新しい表現の数に含まれます）。</p>"+
+    '<div class="rp">'+r.phr.map((p,i)=>{const id=phrId(r.id,i),added=(S.extra||[]).indexOf(id)>=0||!!S.cards[id];
+      return '<div class="rp-i"><div class="rp-fr fr" lang="fr">'+hlKey(p.fr,p.key)+'</div><div class="rp-ja">'+esc(p.ja)+"</div>"+
+        '<button class="btn'+(added?" on":"")+'" data-a="rdadd" data-id="'+id+'"'+(added?" disabled":"")+">"+(added?"加えました":"復習に加える")+"</button></div>";}).join("")+
+    '</div><div class="row" style="margin-top:10px"><button class="btn" data-a="rdaddall">まとめて加える</button></div>';
+}
+function rdSubmit(){
+  const r=rdText(RD.id);let ok=0,ev=0;
+  r.qs.forEach((q,qi)=>{const a=RD.ans[qi]||{};if(a.c===q.a)ok++;if(a.ev&&q.ev.indexOf(a.ev)>=0)ev++;});
+  const ms=Date.now()-RD.t0;
+  RD.rec={id:r.id,d:dkey(),at:Date.now(),ok,ev,n:r.qs.length,ms};RD.ms=ms;
+  (S.reading=S.reading||[]).push(RD.rec);save();
+  RD.phase="result";RD.pick=null;render();window.scrollTo(0,0);
+  if(ok===r.qs.length)bell();
+}
+function rdAdd(ids){
+  S.extra=S.extra||[];ids.forEach(id=>{if(S.extra.indexOf(id)<0&&!S.cards[id])S.extra.push(id);});
+  save();buildQueue();cur=null;paintRdPhr();
+}
+function paintRdPhr(){const r=rdText(RD.id),box=document.querySelector(".rp");if(!box)return;
+  const tmp=document.createElement("div");tmp.innerHTML=rdPhrases(r);box.replaceWith(tmp.querySelector(".rp"));}
+function renderReadingList(){
+  let h='<section class="panel"><h2>読解</h2><p>論説、書評、ラジオ時評、学会報告などの文章を読んで、四択に答えます。答えの根拠になる文も本文から選び、答え合わせでは根拠に色が付きます。</p><div class="rl">';
+  READS.forEach(r=>{const l=rdLast(r.id),tries=(S.reading||[]).filter(x=>x.id===r.id).length;
+    h+='<button class="rl-i" data-a="rdopen" data-id="'+r.id+'"><span class="rl-top"><span class="tag">'+esc(r.theme)+"</span><span>"+r.level+"・"+rdWords(r)+" 語</span></span>"+
+      '<span class="rl-t fr" lang="fr">'+esc(r.title)+'</span><span class="rl-ja">'+esc(r.ja_title)+"</span>"+
+      '<span class="rl-st">'+(l?"前回 "+l.d+"：四択 "+l.ok+"/"+l.n+"、根拠 "+l.ev+"/"+l.n+"、"+mins(l.ms)+(tries>1?"（"+tries+" 回）":""):"まだ解いていません")+"</span></button>";});
+  h+="</div></section>";
+  $("#app").innerHTML=h;
+}
+
 function renderRecords(){
   const st=streak(),bs=bestStreak(),days=Object.keys(S.days).filter(k=>S.days[k].done).length;
   let h='<section class="panel"><h2>記録</h2>'+
@@ -809,6 +932,15 @@ function renderRecords(){
       '<div class="st"><small>打った回数</small><b>'+S.total.rev+"</b></div>"+
     "</div>";
   /* 実力テスト */
+  /* 読解 */
+  if((S.reading||[]).length){
+    const rs=S.reading,ids=new Set(rs.map(x=>x.id)),sum=(f)=>rs.reduce((a,x)=>a+f(x),0);
+    h+="<h3>読解</h3>"+
+      '<div class="stats"><div class="st"><small>解いた文章</small><b>'+ids.size+(typeof READS!=="undefined"?" / "+READS.length:"")+"</b></div>"+
+      '<div class="st"><small>四択の正答率</small><b>'+Math.round(sum(x=>x.ok)/sum(x=>x.n)*100)+"%</b></div>"+
+      '<div class="st"><small>根拠の正答率</small><b>'+Math.round(sum(x=>x.ev)/sum(x=>x.n)*100)+"%</b></div></div>"+
+      (rs.length>1?"<p>最近の回の四択の正答率（%）です。</p>"+lineChart(rs.slice(-20).map(x=>[md(x.d),Math.round(x.ok/x.n*100)]),100,"%"):"");
+  }
   /* 学習時間 */
   {const by=studyByDay(),d0=new Date();let wk=0,days14=[],met=0,all=0;
     const goal=(S.opt.goalMin||60);
@@ -970,6 +1102,11 @@ function alertBox(t){const p=document.createElement("p");p.className="err";p.tex
 /* ---------- 操作 ---------- */
 document.addEventListener("click",e=>{
   wake();
+  /* 読解：根拠を選んでいるときは、本文の文をクリックで選ぶ */
+  const sn=e.target.closest("[data-sn]");
+  if(sn&&view==="reading"&&RD&&RD.phase==="read"&&RD.pick!=null){
+    const qi=RD.pick;(RD.ans[qi]=RD.ans[qi]||{}).ev=sn.dataset.sn;RD.pick=null;paintRd();
+    const q=$("#rq"+qi);if(q)q.scrollIntoView({behavior:"smooth",block:"center"});return;}
   const k=e.target.closest("[data-k]");if(k){const i=$("#ans");if(i){const s=i.selectionStart,v=i.value;i.value=v.slice(0,s)+k.dataset.k+v.slice(i.selectionEnd);i.focus();i.selectionStart=i.selectionEnd=s+1;clack(false);}return;}
   const r=e.target.closest("[data-r]");if(r&&cur&&cur.phase==="result"){doRate(+r.dataset.r);return;}
   const o=e.target.closest("[data-o]");
@@ -978,6 +1115,20 @@ document.addEventListener("click",e=>{
   const b=e.target.closest("[data-a]");
   if(!b){if(view==="speed")focusSink();return;}
   const a=b.dataset.a;
+  if(a==="reading"){RD=null;view="reading";render();return;}
+  if(a==="rdlist"){RD=null;render();window.scrollTo(0,0);return;}
+  if(a==="rdopen"){rdOpen(b.dataset.id);return;}
+  if(a==="rdretry"){rdOpen(RD.id);return;}
+  if(a==="rdchoice"){const qi=+b.dataset.q;(RD.ans[qi]=RD.ans[qi]||{}).c=+b.dataset.c;paintRd();return;}
+  if(a==="rdpick"){const qi=+b.dataset.q;RD.pick=RD.pick===qi?null:qi;paintRd();if(RD.pick!=null)$("#rd-text").scrollIntoView({behavior:"smooth",block:"start"});return;}
+  if(a==="rdpickoff"){const qi=RD.pick;RD.pick=null;paintRd();const q=$("#rq"+qi);if(q)q.scrollIntoView({block:"center"});return;}
+  if(a==="rdsubmit"){rdSubmit();return;}
+  if(a==="rdshow"){const r=rdText(RD.id),k=r.qs[+b.dataset.q].ev[0],el=document.querySelector('[data-sn="'+k+'"]');
+    if(el){el.scrollIntoView({behavior:"smooth",block:"center"});el.classList.remove("flash");void el.offsetWidth;el.classList.add("flash");}return;}
+  if(a==="rdjump"){const el=document.querySelector('[data-sn="'+b.dataset.k+'"]');
+    if(el){el.scrollIntoView({behavior:"smooth",block:"center"});el.classList.remove("flash");void el.offsetWidth;el.classList.add("flash");}return;}
+  if(a==="rdadd"){rdAdd([b.dataset.id]);return;}
+  if(a==="rdaddall"){const r=rdText(RD.id);rdAdd(r.phr.map((p,i)=>phrId(r.id,i)));return;}
   if(a==="swstart"||a==="swstop"||a==="swdiscard"){
     if(a==="swstart")swStart();else swStop(a==="swdiscard");
     if(view==="speed")focusSink();
