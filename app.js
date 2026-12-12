@@ -925,13 +925,47 @@ function renderMyPrep(){
 function rdWords(r){return r.paras.filter(p=>!(p.length===1&&p[0].startsWith("## "))).map(p=>p.join(" ")).join(" ").split(/\s+/).filter(Boolean).length;}
 function rdSent(r,k){const [p,i]=k.split("-").map(Number);return (r.paras[p]||[])[i]||"";}
 function rdLast(id){const a=(S.reading||[]).filter(x=>x.id===id);return a[a.length-1]||null;}
+/* 長い文章は 400 語ほどずつの「区切り」に分けて、区切りごとに読んで答える。本文は削らない */
+const RD_PART=400,RDP_KEY="franceed_rdp";
+function isHead(p){return p.length===1&&p[0].startsWith("## ");}
+function rdParts(r){
+  if(r._parts&&r._partsFor===r.qs)return r._parts;
+  const L=r.paras.length,W=r.paras.map(p=>isHead(p)?0:p.join(" ").split(/\s+/).filter(Boolean).length),tot=W.reduce((a,b)=>a+b,0);
+  const n=Math.max(1,Math.round(tot/RD_PART)),before=[0];
+  for(let i=0;i<L;i++)before.push(before[i]+W[i]);
+  /* 語数がほぼ等しくなる段落の切れ目を選ぶ。見出しは次の段落と同じ区切りに入れる */
+  const starts=[0];
+  for(let k=1;k<n;k++){const goal=tot*k/n;let best=-1;
+    for(let i=1;i<L;i++)if(best<0||Math.abs(before[i]-goal)<Math.abs(before[best]-goal))best=i;
+    while(best>0&&isHead(r.paras[best-1]))best--;
+    if(best>starts[starts.length-1])starts.push(best);}
+  const parts=starts.map((s,j)=>({from:s,to:(j+1<starts.length?starts[j+1]:L)-1,qs:[]}));
+  /* 問題は、根拠の文がいちばん後ろにある区切りで出す（そこまで読めば答えられる） */
+  (r.qs||[]).forEach((q,qi)=>{const ev=q.ev||[],last=ev.length?Math.max(...ev.map(k=>+k.split("-")[0])):L-1;
+    (parts.find(x=>x.from<=last&&last<=x.to)||parts[parts.length-1]).qs.push(qi);});
+  r._parts=parts;r._partsFor=r.qs;return parts;
+}
+/* 途中まで解いた区切りは、この端末に覚えておく（答えの番号だけで、本文は保存しない） */
+function rdpGet(){try{return JSON.parse(localStorage.getItem(RDP_KEY))||{};}catch(e){return {};}}
+function rdpPut(all){try{localStorage.setItem(RDP_KEY,JSON.stringify(all));}catch(e){}}
+function rdpSave(){if(!RD||RD.phase!=="read"||!RD.multi)return;const all=rdpGet();
+  all[RD.id]={part:RD.part,ans:RD.ans,done:RD.done,ms:Date.now()-RD.t0,at:Date.now()};rdpPut(all);}
+function rdpClear(id){const all=rdpGet();if(all[id]){delete all[id];rdpPut(all);}}
+window.addEventListener("pagehide",()=>rdpSave());
+document.addEventListener("visibilitychange",()=>{if(document.hidden)rdpSave();});
+function rdMulti(){return !!RD&&RD.multi&&RD.phase==="read";}
+function rdPartDone(r){return rdParts(r)[RD.part].qs.every(qi=>RD.done[qi]);}
 function phrId(rid,i){return "k"+rid.slice(1)+String(i+1).padStart(2,"0");}
 function hlKey(s,key){
   /* 文頭では大文字になるので、大文字と小文字を区別せずに探す */
   const i=key?s.toLowerCase().indexOf(key.toLowerCase()):-1;
   return i<0?esc(s):esc(s.slice(0,i))+'<mark class="key">'+esc(key)+"</mark>"+esc(s.slice(i+key.length));
 }
-function rdOpen(id){RD={id,phase:"read",t0:Date.now(),ans:{},pick:null};view="reading";render();window.scrollTo(0,0);}
+function rdOpen(id,fresh){
+  const r=rdText(id),P=rdParts(r),multi=P.length>1;if(fresh)rdpClear(id);
+  const sv=multi&&!fresh&&rdpGet()[id];
+  RD={id,phase:"read",multi,t0:Date.now()-(sv?sv.ms:0),ans:sv?sv.ans:{},done:sv?sv.done:{},part:sv?Math.min(sv.part,P.length-1):0,prev:false,pick:null};
+  view="reading";render();window.scrollTo(0,0);}
 function renderReading(){
   if(!RD||RD.phase==="list"){renderReadingList();return;}
   if(RD.phase==="add"){renderMyAdd();return;}
@@ -939,6 +973,7 @@ function renderReading(){
   const r=rdText(RD.id),res=RD.phase==="result";
   let h='<section class="panel rd"><div class="rd-head"><button class="spk" data-a="rdlist">読解の一覧へ</button>'+
     '<span class="rd-meta">'+esc(r.theme)+"・"+r.level+"・"+rdWords(r)+" 語</span>"+
+    (rdMulti()?'<span class="rd-meta rd-pn">区切り <b>'+(RD.part+1)+"</b> / "+rdParts(r).length+"</span>":"")+
     (res?'<span class="rd-meta">かかった時間 '+hms(RD.ms)+"</span>":'<span class="rd-clock">経過 <b id="rd-time">'+hms(Date.now()-RD.t0)+"</b></span>")+
     (isMine(r.id)?'<button class="spk" data-a="myprep" data-id="'+r.id+'">問題を作り直す</button>':"")+"</div>"+
     '<h2 class="rd-title fr" lang="fr">'+esc(r.title)+'</h2><p class="rd-ja">'+esc(r.ja_title)+"</p>"+
@@ -948,8 +983,16 @@ function renderReading(){
      :r.src?'<p class="rd-ja">出典：'+esc(r.src)+"</p>":"")+
     '<div id="rd-bar"></div><div class="rd-text fr" id="rd-text" lang="fr"></div>'+
     (res?rdScore(r):"")+
-    '<h3>問題</h3><div id="rd-qs">'+r.qs.map((q,qi)=>'<div class="rq" id="rq'+qi+'"></div>').join("")+"</div>";
-  if(!res)h+='<p class="note">四択に答え、「根拠を本文から選ぶ」を押してから、答えの決め手になる文を本文でクリックしてください。根拠は選ばなくても答え合わせできます。</p>'+
+    '<div id="rd-pv"></div>';
+  const shown=rdMulti()?rdParts(r)[RD.part].qs:r.qs.map((q,qi)=>qi);
+  h+=shown.length?'<h3>問題</h3><div id="rd-qs">'+shown.map(qi=>'<div class="rq" id="rq'+qi+'"></div>').join("")+"</div>":
+    '<p class="note">この区切りには問題がありません。読み終えたら次の区切りへ進んでください。</p>';
+  if(rdMulti()){const P=rdParts(r),last=RD.part===P.length-1,done=rdPartDone(r);
+    h+=(done?"":'<p class="note">四択に答え、「根拠を本文から選ぶ」を押してから、答えの決め手になる文を本文でクリックしてください。途中でやめても、この端末で次に開いたときは、この区切りから続けられます。</p>')+
+      '<div class="acts"><span class="rd-steps">'+P.map((x,j)=>'<i class="'+(j<RD.part?"d":j===RD.part?"c":"")+'"></i>').join("")+'</span><span class="sp"></span>'+
+      (!done?'<button class="go" data-a="rdcheck" id="rd-submit">'+(shown.length?"この区切りの答え合わせ":"読み終えた")+"</button>":
+        last?'<button class="go" data-a="rdsubmit">結果を見る</button>':'<button class="go" data-a="rdnext">次の区切りへ</button>')+"</div>";}
+  else if(!res)h+='<p class="note">四択に答え、「根拠を本文から選ぶ」を押してから、答えの決め手になる文を本文でクリックしてください。根拠は選ばなくても答え合わせできます。</p>'+
     '<div class="acts"><span class="sp"></span><button class="go" data-a="rdsubmit" id="rd-submit">答え合わせ</button></div>';
   else h+=rdPhrases(r)+'<div class="acts"><button class="btn" data-a="rdlist">読解の一覧へ</button><span class="sp"></span><button class="btn" data-a="rdretry">もう一度解く</button></div>';
   h+="</section>";
@@ -958,26 +1001,31 @@ function renderReading(){
 }
 /* 本文・問題・ボタンの状態だけを書き換える（ページの位置を動かさないため） */
 function paintRd(){
-  const r=rdText(RD.id),res=RD.phase==="result",pickedBy={};
-  Object.keys(RD.ans).forEach(qi=>{const e=RD.ans[qi].ev;if(e)(pickedBy[e]=pickedBy[e]||[]).push(+qi+1);});
-  const evAll={};if(res)r.qs.forEach((q,qi)=>q.ev.forEach(k=>(evAll[k]=evAll[k]||[]).push(qi+1)));
+  const r=rdText(RD.id),res=RD.phase==="result",multi=rdMulti(),pickedBy={},wrongBy={};
+  const qd=qi=>res||!!(RD.done&&RD.done[qi]);
+  Object.keys(RD.ans).forEach(qi=>{const e=RD.ans[qi].ev;if(e)((qd(+qi)?wrongBy:pickedBy)[e]=(qd(+qi)?wrongBy:pickedBy)[e]||[]).push(+qi+1);});
+  const evAll={};r.qs.forEach((q,qi)=>{if(qd(qi))q.ev.forEach(k=>(evAll[k]=evAll[k]||[]).push(qi+1));});
+  const PT=multi?rdParts(r)[RD.part]:null,lo=PT?(RD.prev?0:PT.from):0,hi=PT?PT.to:r.paras.length-1;
   const keys=res?r.phr.map(p=>p.key):[];
   $("#rd-text").className="rd-text fr"+(RD.pick!=null?" picking":"");
-  $("#rd-text").innerHTML=r.paras.map((p,pi)=>(p.length===1&&p[0].startsWith("## "))?'<h4 class="rd-h">'+esc(p[0].slice(3))+"</h4>":"<p>"+p.map((s,si)=>{
+  $("#rd-text").innerHTML=r.paras.map((p,pi)=>{if(pi<lo||pi>hi)return "";const pv=PT&&pi<PT.from?' class="prev"':"";
+    return (p.length===1&&p[0].startsWith("## "))?'<h4 class="rd-h'+(pv?" prev":"")+'">'+esc(p[0].slice(3))+"</h4>":"<p"+pv+">"+p.map((s,si)=>{
     const k=pi+"-"+si;let cls="sn",tag="";
-    if(res){
-      if(evAll[k]){cls+=" ev-ok";tag="問"+evAll[k].join("・");}
-      else if(pickedBy[k])cls+=" ev-ng";
-    }else if(pickedBy[k]){cls+=" picked";tag="問"+pickedBy[k].join("・");}
+    if(evAll[k]){cls+=" ev-ok";tag="問"+evAll[k].join("・");}
+    else if(wrongBy[k])cls+=" ev-ng";
+    if(pickedBy[k]){cls+=" picked";tag=(tag?tag+"・":"")+"問"+pickedBy[k].join("・");}
     let body=esc(s);if(res)keys.forEach(key=>{if(key&&s.toLowerCase().includes(key.toLowerCase()))body=hlKey(s,key);});
     return '<span class="'+cls+'" data-sn="'+k+'">'+(tag?'<small class="sn-tag">'+tag+"</small>":"")+body+"</span>";
-  }).join(" ")+"</p>").join("");
+  }).join(" ")+"</p>";}).join("");
+  const pv=$("#rd-pv");if(pv)pv.innerHTML="";
+  const pvTop=PT&&PT.from>0?'<div class="rd-pvb"><button class="spk" data-a="rdprev">'+(RD.prev?"前の区切りを隠す":"前の区切りも表示する")+"</button></div>":"";
+  if(pvTop)$("#rd-text").insertAdjacentHTML("afterbegin",pvTop);
   $("#rd-bar").innerHTML=RD.pick!=null?'<div class="pickbar">問'+(RD.pick+1)+' の根拠になる文を、本文でクリックしてください。<button class="spk" data-a="rdpickoff">やめる</button></div>':"";
-  r.qs.forEach((q,qi)=>{$("#rq"+qi).innerHTML=rdQ(r,qi);});
-  const sb=$("#rd-submit");if(sb)sb.disabled=!r.qs.every((q,qi)=>RD.ans[qi]&&RD.ans[qi].c!=null);
+  r.qs.forEach((q,qi)=>{const el=$("#rq"+qi);if(el)el.innerHTML=rdQ(r,qi);});
+  const need=multi?PT.qs:r.qs.map((q,qi)=>qi),sb=$("#rd-submit");if(sb)sb.disabled=!need.every(qi=>RD.ans[qi]&&RD.ans[qi].c!=null);
 }
 function rdQ(r,qi){
-  const q=r.qs[qi],a=RD.ans[qi]||{},res=RD.phase==="result";
+  const q=r.qs[qi],a=RD.ans[qi]||{},res=RD.phase==="result"||!!(RD.done&&RD.done[qi]);
   let h='<div class="rq-q"><b>問'+(qi+1)+'</b><span class="fr" lang="fr">'+esc(q.q)+'</span></div><div class="rq-c">'+
     q.c.map((c,ci)=>{let cls="rc";if(a.c===ci)cls+=" on";if(res){if(ci===q.a)cls+=" right";else if(a.c===ci)cls+=" wrong";}
       return '<button class="'+cls+'" data-a="rdchoice" data-q="'+qi+'" data-c="'+ci+'"'+(res?" disabled":"")+'><span class="rl">'+"ABCD"[ci]+'</span><span class="fr" lang="fr">'+esc(c)+"</span></button>";}).join("")+"</div>";
@@ -1018,7 +1066,7 @@ function rdSubmit(){
   r.qs.forEach((q,qi)=>{const a=RD.ans[qi]||{};if(a.c===q.a)ok++;if(a.ev&&q.ev.indexOf(a.ev)>=0)ev++;});
   const ms=Date.now()-RD.t0;
   RD.rec={id:r.id,d:dkey(),at:Date.now(),ok,ev,n:r.qs.length,ms};RD.ms=ms;
-  (S.reading=S.reading||[]).push(RD.rec);save();
+  (S.reading=S.reading||[]).push(RD.rec);save();rdpClear(r.id);
   RD.phase="result";RD.pick=null;render();window.scrollTo(0,0);
   if(ok===r.qs.length)bell();
 }
@@ -1031,10 +1079,10 @@ function paintRdPhr(){const r=rdText(RD.id),box=document.querySelector(".rp");if
 function renderReadingList(){
   let h='<section class="panel"><h2>読解</h2><p>文章を読んで四択に答えます。答えの根拠になる文も本文から選び、答え合わせでは根拠に色が付きます。</p>';
   const item=r=>{const l=rdLast(r.id),tries=(S.reading||[]).filter(x=>x.id===r.id).length;
-    return '<button class="rl-i" data-a="rdopen" data-id="'+r.id+'"><span class="rl-top"><span class="tag">'+esc(r.theme)+"</span><span>"+r.level+"・"+rdWords(r)+" 語</span></span>"+
+    return '<button class="rl-i" data-a="rdopen" data-id="'+r.id+'"><span class="rl-top"><span class="tag">'+esc(r.theme)+"</span><span>"+r.level+"・"+rdWords(r)+" 語"+(rdParts(r).length>1?"・"+rdParts(r).length+" 回に分けて":"")+"</span></span>"+
       '<span class="rl-t fr" lang="fr">'+esc(r.title)+'</span><span class="rl-ja">'+esc(r.ja_title)+"</span>"+
       (r.url?'<span class="rl-by">'+esc(r.src)+(r.date?"（"+r.date+"）":"")+"・"+esc(r.by.replace(/（[^）]*）/g,""))+"</span>":"")+
-      '<span class="rl-st">'+(l?"前回 "+l.d+"：四択 "+l.ok+"/"+l.n+"、根拠 "+l.ev+"/"+l.n+"、"+mins(l.ms)+(tries>1?"（"+tries+" 回）":""):"まだ解いていません")+"</span></button>";};
+      '<span class="rl-st">'+(rdpGet()[r.id]?'<b class="rl-cont">続きから（区切り '+(rdpGet()[r.id].part+1)+" / "+rdParts(r).length+"）</b>　":"")+(l?"前回 "+l.d+"：四択 "+l.ok+"/"+l.n+"、根拠 "+l.ev+"/"+l.n+"、"+mins(l.ms)+(tries>1?"（"+tries+" 回）":""):"まだ解いていません")+"</span></button>";};
   const real=READS.filter(r=>r.url).slice().sort((a,b)=>(b.date||"").localeCompare(a.date||"")),own=READS.filter(r=>!r.url);
   if(real.length)h+='<h3>実在の記事</h3><p class="note">転載を認めるライセンス（クリエイティブ・コモンズ）で公開されている記事です。本文は元の記事のままです。</p><div class="rl">'+real.map(item).join("")+"</div>";
   h+='<h3>書き下ろし</h3><p class="note">論説、書評、ラジオ時評、学会報告の形で書き下ろした文章です。人物や団体は架空です。</p><div class="rl">'+own.map(item).join("")+"</div>";
@@ -1227,9 +1275,9 @@ document.addEventListener("click",e=>{
   /* 読解：根拠を選んでいるときは、本文の文をクリックで選ぶ */
   const sn=e.target.closest("[data-sn]");
   if(sn&&view==="reading"&&RD&&RD.phase==="read"&&RD.pick!=null){
-    const qi=RD.pick;(RD.ans[qi]=RD.ans[qi]||{}).ev=sn.dataset.sn;RD.pick=null;paintRd();
+    const qi=RD.pick;(RD.ans[qi]=RD.ans[qi]||{}).ev=sn.dataset.sn;RD.pick=null;paintRd();rdpSave();
     const q=$("#rq"+qi);if(q)q.scrollIntoView({behavior:"smooth",block:"center"});return;}
-  const k=e.target.closest("[data-k]");if(k){const i=$("#ans");if(i){const s=i.selectionStart,v=i.value;i.value=v.slice(0,s)+k.dataset.k+v.slice(i.selectionEnd);i.focus();i.selectionStart=i.selectionEnd=s+1;clack(false);}return;}
+  const k=e.target.closest("[data-k]:not([data-a])");if(k){const i=$("#ans");if(i){const s=i.selectionStart,v=i.value;i.value=v.slice(0,s)+k.dataset.k+v.slice(i.selectionEnd);i.focus();i.selectionStart=i.selectionEnd=s+1;clack(false);}return;}
   const r=e.target.closest("[data-r]");if(r&&cur&&cur.phase==="result"){doRate(+r.dataset.r);return;}
   const o=e.target.closest("[data-o]");
   if(o){let v=o.dataset.v;v=v==="true"?true:v==="false"?false:/^\d+$/.test(v)?+v:v;S.opt[o.dataset.o]=v;save();
@@ -1238,13 +1286,21 @@ document.addEventListener("click",e=>{
   if(!b){if(view==="speed")focusSink();return;}
   const a=b.dataset.a;
   if(a==="reading"){RD=null;view="reading";render();return;}
-  if(a==="rdlist"){RD=null;render();window.scrollTo(0,0);return;}
+  if(a==="rdlist"){rdpSave();RD=null;render();window.scrollTo(0,0);return;}
   if(a==="rdopen"){rdOpen(b.dataset.id);return;}
-  if(a==="rdretry"){rdOpen(RD.id);return;}
-  if(a==="rdchoice"){const qi=+b.dataset.q;(RD.ans[qi]=RD.ans[qi]||{}).c=+b.dataset.c;paintRd();return;}
+  if(a==="rdretry"){rdOpen(RD.id,true);return;}
+  if(a==="rdcheck"){const r=rdText(RD.id),P=rdParts(r)[RD.part];P.qs.forEach(qi=>{RD.done[qi]=true;});RD.pick=null;rdpSave();
+    if(!P.qs.length){if(RD.part<rdParts(r).length-1){RD.part++;RD.prev=false;rdpSave();}else{rdSubmit();return;}render();window.scrollTo(0,0);return;}
+    render();const q=$("#rq"+P.qs[0]);if(q)q.scrollIntoView({block:"start"});
+    if(P.qs.every(qi=>RD.ans[qi].c===rdText(RD.id).qs[qi].a))bell();return;}
+  if(a==="rdnext"){RD.part++;RD.prev=false;RD.pick=null;rdpSave();render();window.scrollTo(0,0);return;}
+  if(a==="rdprev"){RD.prev=!RD.prev;paintRd();return;}
+  if(a==="rdchoice"){const qi=+b.dataset.q;(RD.ans[qi]=RD.ans[qi]||{}).c=+b.dataset.c;paintRd();rdpSave();return;}
   if(a==="rdpick"){const qi=+b.dataset.q;RD.pick=RD.pick===qi?null:qi;paintRd();if(RD.pick!=null)$("#rd-text").scrollIntoView({behavior:"smooth",block:"start"});return;}
   if(a==="rdpickoff"){const qi=RD.pick;RD.pick=null;paintRd();const q=$("#rq"+qi);if(q)q.scrollIntoView({block:"center"});return;}
   if(a==="rdsubmit"){rdSubmit();return;}
+  if(a==="rdshow"||a==="rdjump"){const k0=a==="rdjump"?b.dataset.k:rdText(RD.id).qs[+b.dataset.q].ev[0];
+    if(!document.querySelector('[data-sn="'+k0+'"]')&&rdMulti()){RD.prev=true;paintRd();}}
   if(a==="rdshow"){const r=rdText(RD.id),k=r.qs[+b.dataset.q].ev[0],el=document.querySelector('[data-sn="'+k+'"]');
     if(el){el.scrollIntoView({behavior:"smooth",block:"center"});el.classList.remove("flash");void el.offsetWidth;el.classList.add("flash");}return;}
   if(a==="rdjump"){const el=document.querySelector('[data-sn="'+b.dataset.k+'"]');

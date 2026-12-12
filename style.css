@@ -309,3 +309,13 @@ textarea.myjson{margin-top:8px;font-family:var(--mono);font-size:12.5px;}
 .rd-cred a{color:var(--accent);}
 .rd-text h4.rd-h{margin:1.4em 0 .5em;font-family:var(--sans);font-size:15px;font-weight:700;color:var(--ink);}
 .tc-counter{position:absolute;width:1px;height:1px;opacity:0;}
+
+/* 0.9 読解を区切って読む */
+.rd-pn b{color:var(--accent);font-weight:700;}
+.rd-pvb{margin:0 0 .8em;font-family:var(--sans);font-size:13px;}
+.rd-text p.prev,.rd-text h4.prev{color:var(--soft);}
+.rd-steps{display:inline-flex;gap:6px;align-items:center;}
+.rd-steps i{display:inline-block;width:22px;height:6px;border-radius:3px;background:var(--rule-2);}
+.rd-steps i.d{background:var(--accent);}
+.rd-steps i.c{background:var(--gold);}
+.rl-cont{color:var(--accent);font-weight:700;}
