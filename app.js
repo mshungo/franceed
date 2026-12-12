@@ -15,8 +15,8 @@ const ACCENTS=["é","è","ê","à","â","ç","ù","û","î","ï","ô","ë","œ"]
 /* ---------- 保存 ---------- */
 let S;
 function blank(){
-  return {opt:{newPerDay:8,gender:"m",accent:"loose",se:true,voice:true,level:1},
-    cards:{},myAlt:{},days:{},speed:{best:0,rank:[]},total:{rev:0,ok:0},tests:[]};
+  return {opt:{newPerDay:8,gender:"m",accent:"loose",se:true,voice:true,level:1,goalMin:60},
+    cards:{},myAlt:{},days:{},speed:{best:0,rank:[]},total:{rev:0,ok:0},tests:[],study:[],run:null};
 }
 function load(){
   try{const j=JSON.parse(localStorage.getItem(KEY));if(j&&j.opt){const b=blank();S=Object.assign(b,j);S.opt=Object.assign(blank().opt,j.opt);return;}}catch(e){}
@@ -27,6 +27,49 @@ function save(){
   try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}
   if(typeof Sync!=="undefined")Sync.later();
 }
+
+/* ---------- 学習時間 ----------
+   「スタート」から「ストップ」までを1回として記録する（S.study）。測っている途中は S.run に始めた時刻を置く。
+   アプリを閉じても時計は進むので、AI との練習や読書の時間もそのまま測れる。日をまたいだ分は日ごとに分けて数える。 */
+function studyRuns(){const r=(S.study||[]).slice();if(S.run)r.push({s:S.run.s,e:Date.now()});return r;}
+function studyByDay(){
+  const m={};
+  studyRuns().forEach(x=>{let a=x.s;
+    while(a<x.e){const d=new Date(a),next=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1).getTime(),b=Math.min(x.e,next),k=dkey(d);
+      m[k]=(m[k]||0)+(b-a);a=b;}});
+  return m;
+}
+function hms(ms){const t=Math.max(0,Math.floor(ms/1000));return Math.floor(t/3600)+":"+String(Math.floor(t%3600/60)).padStart(2,"0")+":"+String(t%60).padStart(2,"0");}
+function mins(ms){const m=Math.floor(ms/60000);return m<60?m+"分":Math.floor(m/60)+"時間"+(m%60?m%60+"分":"");}
+/* 記録の画面の数字用：単位を小さくする */
+function minsB(ms){return mins(ms).replace(/(\d+)/g,"</small>$1<small>").replace(/^<\/small>/,"")+"</small>";}
+function swStart(){if(S.run)return;S.run={s:Date.now()};save();paintTimer();}
+function swStop(discard){
+  if(!S.run)return;
+  const s=S.run.s,e=Date.now();S.run=null;
+  if(!discard&&e-s>=1000)(S.study=S.study||[]).push({s,e});
+  save();paintTimer();if(view==="records")render();
+}
+/* 画面上部の表示。ボタンは状態が変わったときだけ作り直し、毎秒は数字と棒だけを書き換える */
+function paintTimer(){
+  const el=$("#timer");if(!el||!S)return;
+  el.className="timer"+(S.run?" on":"");
+  el.innerHTML=(S.run
+      ?'<span class="tm-run">学習中 <b id="tm-run"></b></span><button class="btn" data-a="swstop">ストップ</button><button class="spk" data-a="swdiscard" title="この回を記録せずに止める">取り消す</button>'
+      :'<button class="btn" data-a="swstart">学習スタート</button>')+
+    '<span class="tm-day"><small>今日</small> <b id="tm-day"></b><small id="tm-goal"></small></span><span class="tm-bar"><i id="tm-fill"></i></span>';
+  tickTimer();
+}
+function tickTimer(){
+  if(!S||!$("#tm-day"))return;
+  const day=studyByDay()[dkey()]||0,goal=(S.opt.goalMin||60)*60000;
+  if(S.run&&$("#tm-run"))$("#tm-run").textContent=hms(Date.now()-S.run.s);
+  $("#tm-day").textContent=mins(day);
+  $("#tm-goal").textContent=" / "+mins(goal);
+  $("#tm-fill").style.width=Math.min(100,day/goal*100)+"%";
+  $("#timer").classList.toggle("met",day>=goal);
+}
+setInterval(()=>{if(S&&S.run)tickTimer();},1000);
 
 /* ---------- 端末をまたいだ記録 ----------
    2つの記録（この端末とクラウド）を、どちらの進み具合も失わないように合わせる。
@@ -78,6 +121,11 @@ function mergeState(a,b){
     rank:uniqSorted([...(sa.rank||[]),...(sb.rank||[])],(x,y)=>y.c-x.c).slice(0,10)});
   if(sa.hist||sb.hist)m.speed.hist=Object.keys(hist).sort().slice(-90).map(d=>({d,c:hist[d]}));
   m.tests=uniqSorted([...(a.tests||[]),...(b.tests||[])],(x,y)=>x.d<y.d?-1:x.d>y.d?1:0);
+  /* 学習時間：始めた時刻ごとに1回と数え、両方を残す。測っている途中の分は、あとで保存したほうを採る */
+  const st={};[...(a.study||[]),...(b.study||[])].forEach(x=>{if(!st[x.s]||x.e>st[x.s].e)st[x.s]={s:x.s,e:x.e};});
+  m.study=Object.keys(st).map(Number).sort((x,y)=>x-y).map(k=>st[k]);
+  m.run=nw.run||null;
+  if(m.run&&st[m.run.s])m.run=null;
   return m;
 }
 /* sync.js が合わせた記録を受け取る。練習の途中なら、画面は次の問題に移るときに作り直す */
@@ -88,6 +136,7 @@ function syncIn(j){
   if(canon(m)===canon(S))return;
   S=m;
   try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}
+  paintTimer();
   if((SP&&SP.state==="run")||(TS&&TS.phase!=="done")||(view==="study"&&cur&&cur.phase!=="show")){PENDING=true;return;}
   refreshFromSync();
 }
@@ -336,6 +385,7 @@ function buildQueue(){
 function render(){
   stopMusic();
   menu();
+  paintTimer();
   if(view==="study")renderStudy();
   else if(view==="done")renderDone();
   else if(view==="speed")renderSpeed();
@@ -735,11 +785,12 @@ function lineChart(vals,max,unit){
   if(n>1)g+='<text x="'+(W-8)+'" y="'+(H-4)+'" class="ax" text-anchor="end">'+vals[n-1][0]+"</text>";
   return '<svg class="chart" viewBox="0 0 '+W+" "+H+'" role="img">'+g+"</svg>";
 }
-function barChart(vals,max,unit){
+function barChart(vals,max,unit,goal){
   const W=640,H=150,L=34,B=22,T=12,w=W-L-8,h=H-T-B,n=vals.length,bw=w/n;
   let g="";[0,.5,1].forEach(f=>{const yy=T+h-f*h;g+='<line x1="'+L+'" x2="'+(W-8)+'" y1="'+yy+'" y2="'+yy+'" class="gl"/><text x="'+(L-6)+'" y="'+(yy+4)+'" class="ax" text-anchor="end">'+Math.round(max*f)+"</text>";});
   vals.forEach((v,i)=>{if(v[1]==null)return;const bh=Math.max(2,v[1]/max*h);
     g+='<rect x="'+(L+i*bw+bw*.18)+'" y="'+(T+h-bh)+'" width="'+(bw*.64)+'" height="'+bh+'" rx="2" class="br"><title>'+v[0]+"："+v[1]+unit+"</title></rect>";});
+  if(goal){const yy=T+h-goal/max*h;g+='<line x1="'+L+'" x2="'+(W-8)+'" y1="'+yy+'" y2="'+yy+'" class="goal"/>';}
   g+='<text x="'+L+'" y="'+(H-4)+'" class="ax">'+vals[0][0]+'</text><text x="'+(W-8)+'" y="'+(H-4)+'" class="ax" text-anchor="end">'+vals[n-1][0]+"</text>";
   return '<svg class="chart" viewBox="0 0 '+W+" "+H+'" role="img">'+g+"</svg>";
 }
@@ -758,6 +809,22 @@ function renderRecords(){
       '<div class="st"><small>打った回数</small><b>'+S.total.rev+"</b></div>"+
     "</div>";
   /* 実力テスト */
+  /* 学習時間 */
+  {const by=studyByDay(),d0=new Date();let wk=0,days14=[],met=0,all=0;
+    const goal=(S.opt.goalMin||60);
+    Object.keys(by).forEach(k=>{all+=by[k];if(by[k]>=goal*60000)met++;});
+    for(let i=13;i>=0;i--){const x=new Date(d0);x.setDate(d0.getDate()-i);const k=dkey(x),v=by[k]||0;if(i<7)wk+=v;days14.push([md(k),v?Math.round(v/60000):null]);}
+    const mx=Math.max(goal,...days14.map(v=>v[1]||0));
+    h+="<h3>学習時間</h3>"+
+      '<div class="stats">'+
+        '<div class="st"><small>今日</small><b class="tm">'+minsB(by[dkey()]||0)+"</b></div>"+
+        '<div class="st"><small>この7日間</small><b class="tm">'+minsB(wk)+"</b></div>"+
+        '<div class="st"><small>7日間の1日平均</small><b class="tm">'+minsB(wk/7)+"</b></div>"+
+        '<div class="st"><small>目標を達した日</small><b class="tm">'+met+"<small>日</small></b></div>"+
+        '<div class="st"><small>これまでの合計</small><b class="tm">'+minsB(all)+"</b></div>"+
+      "</div>"+
+      "<p>ここ14日間の学習時間（分）です。点線は1日の目標（"+goal+" 分）です。</p>"+
+      barChart(days14,Math.ceil(mx/30)*30,"分",goal);}
   h+="<h3>実力テスト</h3>";
   if(S.tests.length){
     const t=S.tests[S.tests.length-1];
@@ -819,6 +886,8 @@ function renderRecords(){
 function renderSetup(){
   const o=S.opt,ch=(k,v,t)=>'<button class="btn'+(o[k]===v?" on":"")+'" data-o="'+k+'" data-v="'+v+'">'+t+"</button>";
   let h='<section class="panel"><h2>設定</h2>'+
+    '<div class="opt"><div class="t">1日の学習時間の目標</div><div class="row">'+[30,45,60,90,120].map(n=>ch("goalMin",n,n+" 分")).join("")+"</div>"+
+      "<p>画面上の「学習スタート」から「ストップ」までの時間を数えます。AI との練習や読書のあいだも、測ったままにしておけます。</p></div>"+
     '<div class="opt"><div class="t">1日の新しい表現</div><div class="row">'+[5,8,10,15].map(n=>ch("newPerDay",n,n+" 個")).join("")+"</div>"+
       "<p>復習の数は、その日に出る予定の数で決まります。新しい表現を増やすと、数日後の復習も増えます。</p></div>"+
     '<div class="opt"><div class="t">始める段階</div><div class="row">'+[1,2,3,4,5,6].map(n=>ch("level",n,"段階 "+n)).join("")+"</div>"+
@@ -909,6 +978,10 @@ document.addEventListener("click",e=>{
   const b=e.target.closest("[data-a]");
   if(!b){if(view==="speed")focusSink();return;}
   const a=b.dataset.a;
+  if(a==="swstart"||a==="swstop"||a==="swdiscard"){
+    if(a==="swstart")swStart();else swStop(a==="swdiscard");
+    if(view==="speed")focusSink();
+    return;}
   if(a==="home"){if(SP&&SP.state==="run")return;SP=null;TS=null;clearInterval(timer);view=Q.length?"study":(today().done?"done":"study");render();}
   else if(a==="records"||a==="setup"){WIPE=false;view=a;render();}
   else if(a==="hideit"){cur.phase="type";render();}
