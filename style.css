@@ -292,3 +292,13 @@ mark.key{background:none;color:inherit;border-bottom:2px solid var(--gold);}
 }
 .exref{display:inline;margin:0 1px;padding:0 6px;border:1px solid var(--accent);border-radius:999px;background:var(--sheet);color:var(--accent);font:inherit;font-size:11.5px;line-height:1.5;cursor:pointer;vertical-align:1px;}
 .exref:hover{background:var(--accent-wash);}
+
+/* ---- 0.7：自分の記事 ---- */
+.myform{display:grid;gap:12px;margin-top:12px;}
+.myform label{display:grid;gap:4px;font-size:13px;color:var(--soft);}
+.myform input,.myform textarea,textarea.myjson{width:100%;box-sizing:border-box;padding:8px 12px;border:1px solid var(--rule-2);border-radius:var(--r-s);background:var(--sheet);color:var(--ink);font:inherit;font-size:15px;line-height:1.6;}
+.myform textarea.fr{font-family:var(--serif);font-size:16px;}
+textarea.myjson{margin-top:8px;font-family:var(--mono);font-size:12.5px;}
+.my-split .sn{border-bottom:1px dashed var(--rule-2);}
+.my-split .sn:nth-child(even){background:var(--tint);}
+.btn.danger{color:var(--bad);border-color:var(--bad-rule);}

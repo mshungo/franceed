@@ -156,7 +156,7 @@ function refreshFromSync(){
 let lastUser=null;
 function onSync(){
   const u=signedIn()?Sync.st.user:null;
-  if(u!==lastUser){lastUser=u;if(view==="setup"){render();return;}}
+  if(u!==lastUser){lastUser=u;myLoad();if(view==="setup"){render();return;}}
   /* ログインの欄に打ちかけた ID を消さないよう、知らせの部分だけ書き換える */
   if(!u&&$("#login")){$("#acctnote").innerHTML=acctNote();$("#login .go").disabled=Sync.st.busy;return;}
   const el=$("#acct");if(el)el.innerHTML=acctHtml();
@@ -810,7 +810,118 @@ function md(k){return k.slice(5).replace("-","/");}
    本文（reading.js の READS）を読んで四択に答え、答えの根拠になる文を本文から選ぶ。
    答え合わせでは根拠の文に色を付け、日本語の解説を出す。本文の言い回しは「復習に加える」で毎日の練習に入る。 */
 let RD=null;
-function rdText(id){return READS.find(r=>r.id===id);}
+function rdText(id){return READS.find(r=>r.id===id)||(MY||[]).find(r=>r.id===id);}
+function isMine(id){return id[0]==="m";}
+
+/* ---------- 自分の記事（ログイン中だけ） ----------
+   本文は自分で貼る。Firestore の users/{uid}/articles に置き、ログインした本人しか読めない。
+   この端末には保存せず、読み込んだ分は画面を閉じれば消える。問題は AI に作ってもらい、その答え（JSON）を貼って取り込む。 */
+let MY=null,MYst="",MYfor=null,MYids=[];
+function myLoad(){
+  const u=signedIn()?Sync.st.user:null;
+  if(!u){MY=null;MYfor=null;MYst="";myReg();
+    if(view==="reading"){if(RD&&(RD.phase==="add"||(RD.id&&isMine(RD.id))))RD=null;if(!RD||RD.phase==="list")render();}
+    return;}
+  if(MYfor===u&&MY)return;
+  MYfor=u;MYst="loading";
+  Sync.artList().then(a=>{MY=(a||[]).sort((x,y)=>(y.added||0)-(x.added||0));MYst="";myReg();
+      if(view==="reading"&&(!RD||RD.phase==="list"))render();})
+    .catch(e=>{MYst=e&&e.code==="permission-denied"?"rules":"err:"+((e&&(e.code||e.message))||"不明");if(view==="reading")render();});
+}
+/* 記事の言い回しを、毎日の練習の表現として登録し直す（ログアウトしたら外す） */
+function myReg(){
+  if(MYids.length){const gone=new Set(MYids);for(let i=ITEMS.length-1;i>=0;i--)if(gone.has(ITEMS[i][0]))ITEMS.splice(i,1);MYids.forEach(id=>{delete BY[id];delete LEVELS[id];});MYids=[];}
+  (MY||[]).forEach(a=>(a.phr||[]).forEach((p,i)=>{const id=phrId(a.id,i);if(BY[id])return;
+    ITEMS.push([id,"自分の記事・"+(a.theme||"読解"),p.ja,p.fr,[]]);BY[id]={id,fn:"自分の記事・"+(a.theme||"読解"),ja:p.ja,fr:p.fr,alt:[],sc:SCENES.k};LEVELS[id]=6;MYids.push(id);}));
+  if(!(view==="study"&&cur&&cur.phase!=="show")&&view!=="speed"&&view!=="test"){buildQueue();cur=null;}
+}
+/* 貼った文章を段落と文に分ける。段落は改行、文は . ! ? … のあと（略語の M. p. etc. などでは切らない） */
+function splitText(t){
+  return t.replace(/\r/g,"").split(/\n+/).map(x=>x.replace(/\s+/g," ").trim()).filter(Boolean).map(splitSent).filter(p=>p.length);
+}
+function splitSent(p){
+  const out=[],re=/([.!?…]+(?:[\s\u00a0\u202f]?[»”"')\]])*)(\s+)(?=[«"“(—–A-ZÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸ0-9])/g;
+  let last=0,m;
+  while((m=re.exec(p))){
+    const end=m.index+m[1].length,w=(p.slice(last,end).match(/(\S+)$/)||[""])[0];
+    if(/^(M|MM|Mme|Mmes|Mlle|Dr|St|Ste|p|pp|cf|éd|vol|n°|chap|art|t|av|ibid|op|cit|coll|dir|trad|fig|ex|env|apr|J\.-C)\.$/i.test(w)||/^[A-Z]\.$/.test(w))continue;
+    out.push(p.slice(last,end).trim());last=end+m[2].length;
+  }
+  out.push(p.slice(last).trim());
+  return out.filter(Boolean);
+}
+function myPrompt(a){
+  return "次のフランス語の文章で、C1〜C2 の読解問題を作ってください。読み手は日本人のフランス文学研究者です。\n\n"+
+  "## 作るもの\n"+
+  "- 四択の問題を 6 問。問いと選択肢はフランス語。正解はひとつだけで、本文にはっきり根拠があること。\n"+
+  "- まちがいの選択肢は、本文の語句を使ったもっともらしい罠にする（言い過ぎ、論点のすり替え、引用された他人の意見を筆者の意見と取り違える、因果の取り違えなど）。\n"+
+  "- 内訳の目安：全体の主旨 1、筆者の立場・態度・語調 1〜2、具体的な論点 2、語句の文脈での意味 1、言外の意味の推論 1。\n"+
+  "- 各問の根拠の文を 1〜2 個、本文の [段落-文] の番号で示す（例 \"2-1\"）。その文を読めば答えが決まる文にする。\n"+
+  "- 各問に日本語の解説（2〜4 文）。正解の理由を根拠の文に即して説明し、いちばん紛らわしい誤りの選択肢がなぜ違うかにも触れる。本文の文を指すときは \"2-1\" の形で書く。\n"+
+  "- 本文に出てくる、論文や大学の仕事でそのまま使える言い回しを 6〜8 個。key は本文に文字どおりある部分、fr は key を含む短い例文（6〜18 語）、ja はその自然な日本語。\n"+
+  "- 正解の位置（a、0〜3）は偏らないようにする。\n\n"+
+  "## 出力\nJSON だけを出力してください（説明やコードの囲みは不要）。\n"+
+  '{"ja_title":"日本語の題","theme":"短い分類（日本語）","level":"C1 か C2","qs":[{"q":"問い","c":["A","B","C","D"],"a":0,"ev":["2-1"],"ex":"日本語の解説"}],"phr":[{"fr":"例文","ja":"日本語","key":"本文中の言い回し"}]}'+
+  "\n\n## 文章："+a.title+(a.src?"（"+a.src+"）":"")+"\n\n"+
+  a.paras.map((p,pi)=>p.map((x,si)=>"["+pi+"-"+si+"] "+x).join(" ")).join("\n\n");
+}
+/* AI の答えを読み、使えない部分は落として取り込む。問題が 3 問より少なければ取り込まない */
+function myImport(a,txt){
+  let t=String(txt||"").trim();const i=t.indexOf("{"),j=t.lastIndexOf("}");
+  if(i<0||j<i)return {err:"JSON が見つかりません。AI の答えの { から } までを貼ってください。"};
+  let o;try{o=JSON.parse(t.slice(i,j+1));}catch(e){return {err:"JSON として読めませんでした（"+e.message+"）。答えをもう一度コピーして貼ってください。"};}
+  const full=a.paras.map(p=>p.join(" ")).join(" ").toLowerCase(),drop=[];
+  const qs=(Array.isArray(o.qs)?o.qs:[]).filter((q,k)=>{
+    const ok=q&&q.q&&Array.isArray(q.c)&&q.c.length===4&&q.a>=0&&q.a<=3&&q.ex&&Array.isArray(q.ev)&&q.ev.length&&
+      q.ev.every(e=>{const [p,x]=String(e).split("-").map(Number);return a.paras[p]&&a.paras[p][x];});
+    if(!ok)drop.push("問"+(k+1));return ok;});
+  const phr=(Array.isArray(o.phr)?o.phr:[]).filter((p,k)=>{
+    const ok=p&&p.fr&&p.ja&&p.key&&full.includes(String(p.key).toLowerCase())&&p.fr.toLowerCase().includes(String(p.key).toLowerCase());
+    if(!ok)drop.push("言い回し"+(k+1));return ok;});
+  if(qs.length<3)return {err:"使える問題が "+qs.length+" 問しかありませんでした（"+drop.join("、")+" は根拠の番号や選択肢が合いません）。AI にもう一度作ってもらってください。"};
+  return {a:Object.assign({},a,{qs:qs.map(q=>({q:q.q,c:q.c.map(String),a:+q.a,ev:q.ev.map(String),ex:q.ex})),phr:phr.map(p=>({fr:p.fr,ja:p.ja,key:p.key})),
+    ja_title:o.ja_title||a.ja_title||"",theme:o.theme||"読解",level:/C2/.test(o.level)?"C2":"C1"}),drop};
+}
+async function copyText(t,el,msg){
+  try{await navigator.clipboard.writeText(t);}
+  catch(e){const x=document.createElement("textarea");x.value=t;document.body.appendChild(x);x.select();document.execCommand("copy");x.remove();}
+  if(el)el.textContent=msg;
+}
+function myListHtml(){
+  let h='<h3>自分の記事</h3>';
+  if(!signedIn())return h+'<p class="note">ログインすると、自分で貼った記事（France Culture や Fabula の記事など）を読解として使えます。記事はログインした本人しか読めない場所に保存され、この端末やほかの人からは読めません。ログインは「設定」からできます。</p>';
+  if(MYst==="loading")return h+"<p>読み込んでいます…</p>";
+  if(MYst==="rules")return h+'<p class="bad">記事の保管場所を読めませんでした。Firebase の Firestore の「ルール」を、新しい firestore.rules の中身に置き換えて「公開」してください。</p>';
+  if(MYst)return h+'<p class="bad">記事を読み込めませんでした（'+esc(MYst.slice(4))+'）。ページを読み込み直してください。</p>';
+  h+='<p class="note">記事はログインした本人しか読めません。この端末には保存しません。</p><div class="rl">';
+  (MY||[]).forEach(r=>{const l=rdLast(r.id);
+    h+='<button class="rl-i" data-a="'+(r.qs&&r.qs.length?"rdopen":"myprep")+'" data-id="'+r.id+'"><span class="rl-top"><span class="tag">'+esc(r.theme||"自分の記事")+"</span><span>"+(r.level?r.level+"・":"")+rdWords(r)+" 語</span></span>"+
+      '<span class="rl-t fr" lang="fr">'+esc(r.title)+'</span>'+(r.ja_title?'<span class="rl-ja">'+esc(r.ja_title)+"</span>":"")+
+      '<span class="rl-st">'+(!(r.qs&&r.qs.length)?"問題をまだ作っていません":l?"前回 "+l.d+"：四択 "+l.ok+"/"+l.n+"、根拠 "+l.ev+"/"+l.n+"、"+mins(l.ms):"まだ解いていません")+"</span></button>";});
+  return h+'</div><div class="row" style="margin-top:12px"><button class="go" data-a="myadd">記事を追加する</button></div>';
+}
+function renderMyAdd(){
+  $("#app").innerHTML='<section class="panel"><div class="rd-head"><button class="spk" data-a="rdlist">読解の一覧へ</button></div><h2>記事を追加する</h2>'+
+    '<p>記事の本文を貼ってください。段落は改行で分けます。保存すると、ログインした本人だけが読める場所に置かれます。</p>'+
+    '<form id="myform" class="myform"><label>題名<input id="my-t" required autocomplete="off"></label>'+
+    '<label>出典（URL や雑誌名。なくてもかまいません）<input id="my-s" autocomplete="off"></label>'+
+    '<label>本文<textarea id="my-x" rows="14" required lang="fr" class="fr" placeholder="本文をここに貼る"></textarea></label>'+
+    '<p class="note" id="my-n"></p><div class="acts"><span class="sp"></span><button class="go" type="submit">保存する</button></div></form></section>';
+}
+function renderMyPrep(){
+  const a=rdText(RD.id);if(!a){RD=null;render();return;}
+  const n=a.paras.reduce((x,p)=>x+p.length,0);
+  $("#app").innerHTML='<section class="panel"><div class="rd-head"><button class="spk" data-a="rdlist">読解の一覧へ</button><span class="rd-meta">'+rdWords(a)+" 語・"+a.paras.length+" 段落・"+n+' 文</span></div>'+
+    '<h2 class="rd-title fr" lang="fr">'+esc(a.title)+"</h2>"+(a.src?'<p class="rd-ja">'+esc(a.src)+"</p>":"")+
+    "<h3>1. 問題を作ってもらう</h3><p>下のボタンで、作り方の指示と、番号を付けた本文がコピーされます。AI のチャットに貼ると、問題が JSON の形で返ってきます。</p>"+
+    '<div class="row"><button class="btn" data-a="mycopy">AI 用にコピー</button><span class="note" id="my-c"></span></div>'+
+    "<h3>2. AI の答えを貼る</h3>"+'<textarea id="my-j" rows="8" class="myjson" placeholder="{ &quot;ja_title&quot;: … } をここに貼る"></textarea>'+
+    '<p class="note" id="my-m"></p><div class="acts"><button class="btn danger" data-a="mydel">記事を消す</button><span class="sp"></span><button class="go" data-a="myimport">取り込む</button></div>'+
+    '<h3>文の分け方</h3><p class="note">問題の根拠は、この文の単位で選びます。区切りがおかしいときは、本文の改行を直して貼り直してください。</p>'+
+    '<div class="rd-text fr my-split" lang="fr">'+a.paras.map(p=>"<p>"+p.map(x=>'<span class="sn">'+esc(x)+"</span>").join(" ")+"</p>").join("")+"</div></section>";
+}
+
+
 function rdWords(r){return r.paras.map(p=>p.join(" ")).join(" ").split(/\s+/).filter(Boolean).length;}
 function rdSent(r,k){const [p,i]=k.split("-").map(Number);return (r.paras[p]||[])[i]||"";}
 function rdLast(id){const a=(S.reading||[]).filter(x=>x.id===id);return a[a.length-1]||null;}
@@ -823,10 +934,14 @@ function hlKey(s,key){
 function rdOpen(id){RD={id,phase:"read",t0:Date.now(),ans:{},pick:null};view="reading";render();window.scrollTo(0,0);}
 function renderReading(){
   if(!RD||RD.phase==="list"){renderReadingList();return;}
+  if(RD.phase==="add"){renderMyAdd();return;}
+  if(RD.phase==="prep"){renderMyPrep();return;}
   const r=rdText(RD.id),res=RD.phase==="result";
   let h='<section class="panel rd"><div class="rd-head"><button class="spk" data-a="rdlist">読解の一覧へ</button>'+
     '<span class="rd-meta">'+esc(r.theme)+"・"+r.level+"・"+rdWords(r)+" 語</span>"+
-    (res?'<span class="rd-meta">かかった時間 '+hms(RD.ms)+"</span>":'<span class="rd-clock">経過 <b id="rd-time">'+hms(Date.now()-RD.t0)+"</b></span>")+"</div>"+
+    (res?'<span class="rd-meta">かかった時間 '+hms(RD.ms)+"</span>":'<span class="rd-clock">経過 <b id="rd-time">'+hms(Date.now()-RD.t0)+"</b></span>")+
+    (isMine(r.id)?'<button class="spk" data-a="myprep" data-id="'+r.id+'">問題を作り直す</button>':"")+"</div>"+
+    (r.src?'<p class="rd-ja">出典：'+esc(r.src)+"</p>":"")+
     '<h2 class="rd-title fr" lang="fr">'+esc(r.title)+'</h2><p class="rd-ja">'+esc(r.ja_title)+"</p>"+
     '<div id="rd-bar"></div><div class="rd-text fr" id="rd-text" lang="fr"></div>'+
     (res?rdScore(r):"")+
@@ -916,7 +1031,7 @@ function renderReadingList(){
     h+='<button class="rl-i" data-a="rdopen" data-id="'+r.id+'"><span class="rl-top"><span class="tag">'+esc(r.theme)+"</span><span>"+r.level+"・"+rdWords(r)+" 語</span></span>"+
       '<span class="rl-t fr" lang="fr">'+esc(r.title)+'</span><span class="rl-ja">'+esc(r.ja_title)+"</span>"+
       '<span class="rl-st">'+(l?"前回 "+l.d+"：四択 "+l.ok+"/"+l.n+"、根拠 "+l.ev+"/"+l.n+"、"+mins(l.ms)+(tries>1?"（"+tries+" 回）":""):"まだ解いていません")+"</span></button>";});
-  h+="</div></section>";
+  h+="</div>"+myListHtml()+"</section>";
   $("#app").innerHTML=h;
 }
 
@@ -936,7 +1051,7 @@ function renderRecords(){
   if((S.reading||[]).length){
     const rs=S.reading,ids=new Set(rs.map(x=>x.id)),sum=(f)=>rs.reduce((a,x)=>a+f(x),0);
     h+="<h3>読解</h3>"+
-      '<div class="stats"><div class="st"><small>解いた文章</small><b>'+ids.size+(typeof READS!=="undefined"?" / "+READS.length:"")+"</b></div>"+
+      '<div class="stats"><div class="st"><small>解いた文章</small><b>'+ids.size+(typeof READS!=="undefined"&&![...ids].some(isMine)?" / "+READS.length:"")+"</b></div>"+
       '<div class="st"><small>四択の正答率</small><b>'+Math.round(sum(x=>x.ok)/sum(x=>x.n)*100)+"%</b></div>"+
       '<div class="st"><small>根拠の正答率</small><b>'+Math.round(sum(x=>x.ev)/sum(x=>x.n)*100)+"%</b></div></div>"+
       (rs.length>1?"<p>最近の回の四択の正答率（%）です。</p>"+lineChart(rs.slice(-20).map(x=>[md(x.d),Math.round(x.ok/x.n*100)]),100,"%"):"");
@@ -1127,6 +1242,20 @@ document.addEventListener("click",e=>{
     if(el){el.scrollIntoView({behavior:"smooth",block:"center"});el.classList.remove("flash");void el.offsetWidth;el.classList.add("flash");}return;}
   if(a==="rdjump"){const el=document.querySelector('[data-sn="'+b.dataset.k+'"]');
     if(el){el.scrollIntoView({behavior:"smooth",block:"center"});el.classList.remove("flash");void el.offsetWidth;el.classList.add("flash");}return;}
+  if(a==="myadd"){RD={phase:"add"};render();window.scrollTo(0,0);return;}
+  if(a==="myprep"){RD={id:b.dataset.id,phase:"prep"};render();window.scrollTo(0,0);return;}
+  if(a==="mycopy"){copyText(myPrompt(rdText(RD.id)),$("#my-c"),"コピーしました。AI のチャットに貼ってください。");return;}
+  if(a==="myimport"){const art=rdText(RD.id),res=myImport(art,$("#my-j").value),m=$("#my-m");
+    if(res.err){m.className="bad";m.textContent=res.err;return;}
+    m.className="note";m.textContent="保存しています…";b.disabled=true;
+    Sync.artSave(res.a).then(()=>{MY=MY.map(x=>x.id===res.a.id?res.a:x);myReg();
+        if(res.drop.length)alert("取り込みました。合わなかった "+res.drop.join("、")+" は外しました。");
+        rdOpen(res.a.id);})
+      .catch(e=>{b.disabled=false;m.className="bad";m.textContent=e&&e.code==="permission-denied"?"保存できませんでした。Firestore のルールを新しい firestore.rules に置き換えて公開してください。":"保存できませんでした（"+((e&&(e.code||e.message))||"不明")+"）。";});
+    return;}
+  if(a==="mydel"){const art=rdText(RD.id);if(!confirm("「"+art.title+"」を消します。元に戻せません。よろしいですか？"))return;
+    Sync.artDel(art.id).then(()=>{MY=MY.filter(x=>x.id!==art.id);myReg();RD=null;render();window.scrollTo(0,0);})
+      .catch(e=>alert("消せませんでした（"+((e&&(e.code||e.message))||"不明")+"）。"));return;}
   if(a==="rdadd"){rdAdd([b.dataset.id]);return;}
   if(a==="rdaddall"){const r=rdText(RD.id);rdAdd(r.phr.map((p,i)=>phrId(r.id,i)));return;}
   if(a==="swstart"||a==="swstop"||a==="swdiscard"){
@@ -1167,6 +1296,15 @@ document.addEventListener("submit",e=>{
   if(e.target.id==="login"){
     const pw=$("#lpw");
     Sync.login($("#lid").value,pw.value);
+  }
+  if(e.target.id==="myform"){
+    const t=$("#my-t").value.trim(),x=$("#my-x").value,n=$("#my-n"),btn=e.target.querySelector(".go");
+    const paras=splitText(x),w=paras.map(p=>p.join(" ")).join(" ").split(/\s+/).filter(Boolean).length;
+    if(!t||w<80){n.className="bad";n.textContent="題名と、80 語以上の本文を入れてください。";return;}
+    const art={id:"m"+Date.now().toString(36),title:t,src:$("#my-s").value.trim(),added:Date.now(),paras};
+    n.className="note";n.textContent="保存しています…";btn.disabled=true;
+    Sync.artSave(art).then(()=>{MY=[art].concat(MY||[]);RD={id:art.id,phase:"prep"};render();window.scrollTo(0,0);})
+      .catch(err=>{btn.disabled=false;n.className="bad";n.textContent=err&&err.code==="permission-denied"?"保存できませんでした。Firestore のルールを新しい firestore.rules に置き換えて公開してください。":"保存できませんでした（"+((err&&(err.code||err.message))||"不明")+"）。";});
   }
 });
 document.addEventListener("keydown",e=>{

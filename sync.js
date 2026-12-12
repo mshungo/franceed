@@ -33,6 +33,23 @@ const Sync=(()=>{
 
   function ref(){return db.collection("users").doc(auth.currentUser.uid);}
 
+  /* 自分で貼った読解の記事：users/{uid}/articles/{記事の番号} に 1 本ずつ置く。
+     ログインした本人しか読めず（firestore.rules）、この端末には保存しない（読み込んだ分は画面を閉じれば消える） */
+  function arts(){return ref().collection("articles");}
+  async function artList(){
+    if(!auth||!auth.currentUser)return null;
+    const q=await arts().get();
+    return q.docs.map(d=>{try{return JSON.parse(d.data().data);}catch(e){return null;}}).filter(Boolean);
+  }
+  async function artSave(a){
+    if(!auth||!auth.currentUser)throw new Error("ログインしていません");
+    await arts().doc(a.id).set({data:JSON.stringify(a),at:firebase.firestore.FieldValue.serverTimestamp()});
+  }
+  async function artDel(id){
+    if(!auth||!auth.currentUser)throw new Error("ログインしていません");
+    await arts().doc(id).delete();
+  }
+
   /* クラウドの記録を読み、この端末の記録と合わせて、違っていれば書き戻す */
   function now(){
     clearTimeout(timer);timer=null;
@@ -106,5 +123,5 @@ const Sync=(()=>{
   document.addEventListener("visibilitychange",()=>{if(!auth||!auth.currentUser)return;if(document.hidden){if(timer)now();}else now();});
   window.addEventListener("online",()=>{if(auth&&auth.currentUser)now();});
 
-  return {st,boot,later,now,login,logout,forgot};
+  return {st,boot,later,now,login,logout,forgot,artList,artSave,artDel};
 })();
