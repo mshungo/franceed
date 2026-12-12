@@ -302,3 +302,10 @@ textarea.myjson{margin-top:8px;font-family:var(--mono);font-size:12.5px;}
 .my-split .sn{border-bottom:1px dashed var(--rule-2);}
 .my-split .sn:nth-child(even){background:var(--tint);}
 .btn.danger{color:var(--bad);border-color:var(--bad-rule);}
+
+/* ---- 0.8：実在の記事 ---- */
+.rl-by{font-size:12px;color:var(--soft);}
+.panel p.rd-cred{margin:6px 0 0;font-size:12.5px;line-height:1.7;color:var(--soft);}
+.rd-cred a{color:var(--accent);}
+.rd-text h4.rd-h{margin:1.4em 0 .5em;font-family:var(--sans);font-size:15px;font-weight:700;color:var(--ink);}
+.tc-counter{position:absolute;width:1px;height:1px;opacity:0;}

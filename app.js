@@ -922,7 +922,7 @@ function renderMyPrep(){
 }
 
 
-function rdWords(r){return r.paras.map(p=>p.join(" ")).join(" ").split(/\s+/).filter(Boolean).length;}
+function rdWords(r){return r.paras.filter(p=>!(p.length===1&&p[0].startsWith("## "))).map(p=>p.join(" ")).join(" ").split(/\s+/).filter(Boolean).length;}
 function rdSent(r,k){const [p,i]=k.split("-").map(Number);return (r.paras[p]||[])[i]||"";}
 function rdLast(id){const a=(S.reading||[]).filter(x=>x.id===id);return a[a.length-1]||null;}
 function phrId(rid,i){return "k"+rid.slice(1)+String(i+1).padStart(2,"0");}
@@ -941,8 +941,11 @@ function renderReading(){
     '<span class="rd-meta">'+esc(r.theme)+"・"+r.level+"・"+rdWords(r)+" 語</span>"+
     (res?'<span class="rd-meta">かかった時間 '+hms(RD.ms)+"</span>":'<span class="rd-clock">経過 <b id="rd-time">'+hms(Date.now()-RD.t0)+"</b></span>")+
     (isMine(r.id)?'<button class="spk" data-a="myprep" data-id="'+r.id+'">問題を作り直す</button>':"")+"</div>"+
-    (r.src?'<p class="rd-ja">出典：'+esc(r.src)+"</p>":"")+
     '<h2 class="rd-title fr" lang="fr">'+esc(r.title)+'</h2><p class="rd-ja">'+esc(r.ja_title)+"</p>"+
+    (r.url?'<p class="rd-cred">著者：'+esc(r.by)+'<br>出典：<a href="'+esc(r.url)+'" target="_blank" rel="noopener">'+esc(r.src)+"</a>"+(r.date?"（"+r.date+"）":"")+
+      "。"+esc(r.lic)+' のもとで転載しています（<a href="https://creativecommons.org/licenses/by-nd/4.0/deed.fr" target="_blank" rel="noopener">ライセンス</a>）。</p>'+
+      (r.counter?'<img class="tc-counter" src="https://counter.theconversation.com/content/'+r.counter+'/count.gif?distributor=republish-lightbox-basic" alt="" width="1" height="1" referrerpolicy="no-referrer-when-downgrade">':"")
+     :r.src?'<p class="rd-ja">出典：'+esc(r.src)+"</p>":"")+
     '<div id="rd-bar"></div><div class="rd-text fr" id="rd-text" lang="fr"></div>'+
     (res?rdScore(r):"")+
     '<h3>問題</h3><div id="rd-qs">'+r.qs.map((q,qi)=>'<div class="rq" id="rq'+qi+'"></div>').join("")+"</div>";
@@ -960,7 +963,7 @@ function paintRd(){
   const evAll={};if(res)r.qs.forEach((q,qi)=>q.ev.forEach(k=>(evAll[k]=evAll[k]||[]).push(qi+1)));
   const keys=res?r.phr.map(p=>p.key):[];
   $("#rd-text").className="rd-text fr"+(RD.pick!=null?" picking":"");
-  $("#rd-text").innerHTML=r.paras.map((p,pi)=>"<p>"+p.map((s,si)=>{
+  $("#rd-text").innerHTML=r.paras.map((p,pi)=>(p.length===1&&p[0].startsWith("## "))?'<h4 class="rd-h">'+esc(p[0].slice(3))+"</h4>":"<p>"+p.map((s,si)=>{
     const k=pi+"-"+si;let cls="sn",tag="";
     if(res){
       if(evAll[k]){cls+=" ev-ok";tag="問"+evAll[k].join("・");}
@@ -1026,12 +1029,16 @@ function rdAdd(ids){
 function paintRdPhr(){const r=rdText(RD.id),box=document.querySelector(".rp");if(!box)return;
   const tmp=document.createElement("div");tmp.innerHTML=rdPhrases(r);box.replaceWith(tmp.querySelector(".rp"));}
 function renderReadingList(){
-  let h='<section class="panel"><h2>読解</h2><p>論説、書評、ラジオ時評、学会報告などの文章を読んで、四択に答えます。答えの根拠になる文も本文から選び、答え合わせでは根拠に色が付きます。</p><div class="rl">';
-  READS.forEach(r=>{const l=rdLast(r.id),tries=(S.reading||[]).filter(x=>x.id===r.id).length;
-    h+='<button class="rl-i" data-a="rdopen" data-id="'+r.id+'"><span class="rl-top"><span class="tag">'+esc(r.theme)+"</span><span>"+r.level+"・"+rdWords(r)+" 語</span></span>"+
+  let h='<section class="panel"><h2>読解</h2><p>文章を読んで四択に答えます。答えの根拠になる文も本文から選び、答え合わせでは根拠に色が付きます。</p>';
+  const item=r=>{const l=rdLast(r.id),tries=(S.reading||[]).filter(x=>x.id===r.id).length;
+    return '<button class="rl-i" data-a="rdopen" data-id="'+r.id+'"><span class="rl-top"><span class="tag">'+esc(r.theme)+"</span><span>"+r.level+"・"+rdWords(r)+" 語</span></span>"+
       '<span class="rl-t fr" lang="fr">'+esc(r.title)+'</span><span class="rl-ja">'+esc(r.ja_title)+"</span>"+
-      '<span class="rl-st">'+(l?"前回 "+l.d+"：四択 "+l.ok+"/"+l.n+"、根拠 "+l.ev+"/"+l.n+"、"+mins(l.ms)+(tries>1?"（"+tries+" 回）":""):"まだ解いていません")+"</span></button>";});
-  h+="</div>"+myListHtml()+"</section>";
+      (r.url?'<span class="rl-by">'+esc(r.src)+(r.date?"（"+r.date+"）":"")+"・"+esc(r.by.replace(/（[^）]*）/g,""))+"</span>":"")+
+      '<span class="rl-st">'+(l?"前回 "+l.d+"：四択 "+l.ok+"/"+l.n+"、根拠 "+l.ev+"/"+l.n+"、"+mins(l.ms)+(tries>1?"（"+tries+" 回）":""):"まだ解いていません")+"</span></button>";};
+  const real=READS.filter(r=>r.url).slice().sort((a,b)=>(b.date||"").localeCompare(a.date||"")),own=READS.filter(r=>!r.url);
+  if(real.length)h+='<h3>実在の記事</h3><p class="note">転載を認めるライセンス（クリエイティブ・コモンズ）で公開されている記事です。本文は元の記事のままです。</p><div class="rl">'+real.map(item).join("")+"</div>";
+  h+='<h3>書き下ろし</h3><p class="note">論説、書評、ラジオ時評、学会報告の形で書き下ろした文章です。人物や団体は架空です。</p><div class="rl">'+own.map(item).join("")+"</div>";
+  h+=myListHtml()+"</section>";
   $("#app").innerHTML=h;
 }
 
